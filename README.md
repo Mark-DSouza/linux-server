@@ -8,4 +8,4 @@ Turning an old Lenovo E41-15 laptop into a small self-hosted "AWS-like" home clo
 | S3  | Garage |
 | RDS | PostgreSQL + pgBackRest (backups to Garage) |
 
-See [docs/PLAN.md](docs/PLAN.md) for the agreed design and order of work.
+See [docs/PLAN.md](docs/PLAN.md) for the agreed design and order of work, and [docs/INSTALL.md](docs/INSTALL.md) for installing Ubuntu Server on the laptop.
