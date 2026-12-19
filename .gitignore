@@ -1,0 +1,8 @@
+# Ansible Vault master password: never commit
+.vault_pass
+*.vault_pass
+# Local/editor junk
+*.retry
+.DS_Store
+.vscode/
+__pycache__/
