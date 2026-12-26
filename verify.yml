@@ -224,6 +224,22 @@
       register: check_btop
       changed_when: false
 
+    - name: "host: battery conservation mode matches battery_conservation_mode, now and at boot"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        dev=$(dirname /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode);
+        echo "now=$(cat "$dev/conservation_mode")";
+        echo "boot=$(udevadm test --action=bind "$dev" 2>&1
+        | sed -n 's/.*writing "\([01]\)" to sysfs attribute "conservation_mode".*/\1/p' | tail -n1)"
+      args:
+        executable: /bin/bash
+      register: check_battery_conservation
+      changed_when: false
+      vars:
+        want: "{{ battery_conservation_mode | bool | ternary('1', '0') }}"
+      failed_when: >-
+        check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

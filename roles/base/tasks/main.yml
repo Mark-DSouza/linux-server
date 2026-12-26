@@ -29,3 +29,7 @@
 - name: Login message and tools
   ansible.builtin.import_tasks: login.yml
   tags: [login]
+
+- name: Battery
+  ansible.builtin.import_tasks: battery.yml
+  tags: [battery]
