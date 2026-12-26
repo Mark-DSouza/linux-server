@@ -53,12 +53,28 @@
     incus_client_query.rc != 0 or
     (incus_client_query.stdout | from_json).auth | default('') != 'trusted'
   block:
-    - name: Forget a stale {{ incus_remote }} remote
+    # incus refuses to remove the default remote: switch to local first
+    # (the last task below makes {{ incus_remote }} the default again).
+    - name: Check the WSL client's default remote before re-trusting
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus_client_bin }} remote get-default"
+      register: incus_client_default_before
+      changed_when: false
+      when: incus_remote in (incus_client_remotes.stdout | from_json)
+
+    - name: Make local the default remote while {{ incus_remote }} is replaced
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus_client_bin }} remote switch local"
+      when:
+        - incus_remote in (incus_client_remotes.stdout | from_json)
+        - incus_client_default_before.stdout == incus_remote
+      changed_when: true
+
+    - name: Forget the stale {{ incus_remote }} remote
       delegate_to: localhost
       ansible.builtin.command: "{{ incus_client_bin }} remote remove {{ incus_remote }}"
-      register: incus_remote_remove
-      changed_when: incus_remote_remove.rc == 0
-      failed_when: false
+      when: incus_remote in (incus_client_remotes.stdout | from_json)
+      changed_when: true
 
     - name: Issue a trust token for the WSL client
       ansible.builtin.command: incus config trust add {{ incus_client_trust_name }} --quiet
