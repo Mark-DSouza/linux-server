@@ -37,7 +37,7 @@ Later, each a separate decision: LocalStack, queues, functions, k3s, off-site ba
 
 ## Config as code
 - Ansible playbook in this repo, run from WSL.
-- Secrets in Ansible Vault; the master password lives in `.vault_pass` (git-ignored).
+- Secrets in Ansible Vault; the master password lives outside the repo at `~/.config/homeserver/vault_pass` (shared by every checkout).
 - Packages from Ubuntu repos wherever possible; Garage from its official release binary.
 
 ## Order of work

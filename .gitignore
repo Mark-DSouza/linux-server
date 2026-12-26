@@ -1,6 +1,8 @@
-# Ansible Vault master password: never commit
+# Ansible Vault master password: never commit. It normally lives outside the
+# repo at ~/.config/homeserver/vault_pass; these patterns catch stray copies.
 .vault_pass
 *.vault_pass
+vault_pass
 # Local/editor junk
 *.retry
 .DS_Store

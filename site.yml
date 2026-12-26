@@ -1,0 +1,9 @@
+# Apply the whole homeserver configuration:
+#   ansible-playbook site.yml
+# Apply one layer only:
+#   ansible-playbook site.yml --tags base
+- name: Configure homeserver
+  hosts: homeserver
+  roles:
+    - { role: base, tags: [base] }
+    # Later layers, in order: tailscale, incus, garage, database
