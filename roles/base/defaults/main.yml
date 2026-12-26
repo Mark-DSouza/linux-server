@@ -1,0 +1,3 @@
+# Path of the sshd drop-in this role owns. "00-" sorts first, and the first
+# value sshd reads for a setting wins, so this overrides 50-cloud-init.conf.
+base_sshd_dropin: /etc/ssh/sshd_config.d/00-homeserver.conf

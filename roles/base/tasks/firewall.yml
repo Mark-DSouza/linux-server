@@ -1,0 +1,28 @@
+# Order matters: allow SSH before enabling ufw, so the session isn't cut off.
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    lock_timeout: 600
+
+- name: Deny incoming by default
+  community.general.ufw:
+    default: deny
+    direction: incoming
+
+- name: Allow outgoing by default
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+
+- name: Allow SSH from the home network
+  community.general.ufw:
+    rule: allow
+    src: "{{ lan_subnet }}"
+    port: "22"
+    proto: tcp
+    comment: SSH from LAN
+
+- name: Enable ufw
+  community.general.ufw:
+    state: enabled
