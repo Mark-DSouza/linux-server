@@ -13,3 +13,7 @@
 - name: Swap
   ansible.builtin.import_tasks: swap.yml
   tags: [swap]
+
+- name: Lid and sleep
+  ansible.builtin.import_tasks: power.yml
+  tags: [power]
