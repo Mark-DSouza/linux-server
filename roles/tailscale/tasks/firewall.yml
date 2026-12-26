@@ -1,0 +1,11 @@
+# Allow the tailnet in on the Tailscale interface (covers its IPv4 and IPv6
+# addresses). The LAN rules live in the base and incus roles.
+- name: Allow TCP ports in from Tailscale
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ tailscale_interface }}"
+    port: "{{ item }}"
+    proto: tcp
+    comment: "{{ {'22': 'SSH', '8443': 'Incus API/UI'}[item] | default('Port ' ~ item) }} from Tailscale"
+  loop: "{{ tailscale_ufw_ports }}"
