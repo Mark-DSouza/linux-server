@@ -101,3 +101,20 @@ db_databases:
 
 # psql in WSL (user-level, no sudo), installed by the database role.
 db_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/psql"
+
+# pgBackRest backups of the db cluster (roles/pgbackrest), into the Garage
+# pgbackrest bucket (garage_s3_endpoint, the `pgbackrest` key in garage_keys).
+pgbackrest_stanza: main
+pgbackrest_bucket: pgbackrest
+# Prefix inside the bucket: the repository is s3://pgbackrest/db/.
+pgbackrest_repo_path: /db
+# Nightly at pgbackrest_backup_time: a full backup on pgbackrest_full_day,
+# a differential on the other days. The disk is shared with everything else,
+# so keep retention modest: 2 fulls (about two weeks of point-in-time restore)
+# and the 6 diffs of the latest week; WAL older than the oldest full kept is
+# expired with it.
+pgbackrest_backup_time: "02:30"
+pgbackrest_full_day: Sun
+pgbackrest_retention_full: 2
+pgbackrest_retention_diff: 6
+pgbackrest_timer: pgbackrest-backup.timer
