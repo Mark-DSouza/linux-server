@@ -36,14 +36,7 @@ db_settings:
   effective_io_concurrency: 2
   password_encryption: scram-sha-256
 
-# Networks allowed to connect over TCP (scram-sha-256). Connections from WSL
-# arrive through the Tailscale subnet router, which SNATs them to the host's
-# incusbr0 address, so the bridge subnet covers them.
-db_hba_networks:
-  - "{{ incus_bridge_subnet }}"
-
 # Portable psql for WSL (no sudo): Ubuntu's client packages for the control
-# node's release, unpacked under ~/.local/opt, with a wrapper in ~/.local/bin.
+# node's release, unpacked under ~/.local/opt, with a wrapper at db_client_bin (vars.yml).
 db_client_version: 16
 db_client_root: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/opt/postgresql-client"
-db_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/psql"

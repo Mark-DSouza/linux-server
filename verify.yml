@@ -581,13 +581,111 @@
       delegate_to: localhost
       ansible.builtin.command: >-
         {{ incus_client_bin }} exec {{ db }} -- sh -c
-        'findmnt -no TARGET -T "$(su postgres -c "psql -XAtc \"show data_directory\"")"'
+        'findmnt -no TARGET -T "$(runuser -u postgres -- psql -XAtc "show data_directory")"'
       register: check_db_data_on_volume
       changed_when: false
       failed_when: >-
         check_db_data_on_volume.rc != 0 or
         db_data_disks | length != 1 or
         check_db_data_on_volume.stdout != db_data_disks[0].path
+
+    # Through the Tailscale subnet route, as a client app would connect.
+    - name: "database: WSL connects with psql to each declared database as its owner and writes to it"
+      delegate_to: localhost
+      vars:
+        owner_password: "{{ (db_roles | selectattr('name', 'equalto', item.owner) | first).password }}"
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname={{ item.name }} user={{ item.owner }} connect_timeout=15"
+          - -XAt
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - >-
+            create temp table verify_marker (v text);
+            insert into verify_marker values ('ok');
+            select current_user, current_database(), (select v from verify_marker), inet_client_addr()
+      environment:
+        PGPASSWORD: "{{ owner_password }}"
+      loop: "{{ db_databases }}"
+      loop_control:
+        label: "{{ item.owner }}@{{ item.name }}"
+      register: check_db_psql_from_wsl
+      changed_when: false
+      failed_when: >-
+        check_db_psql_from_wsl.rc != 0 or
+        check_db_psql_from_wsl.stdout_lines | last | default('') is not
+          match((item.owner ~ '|' ~ item.name ~ '|ok|') | regex_escape)
+
+    - name: "database: every declared role can log in"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname=postgres user={{ item }} connect_timeout=15"
+          - -XAtc
+          - select current_user
+      environment:
+        PGPASSWORD: "{{ (db_roles | selectattr('name', 'equalto', item) | first).password }}"
+      # Names only, so a failure never prints a password.
+      loop: "{{ db_roles | map(attribute='name') | list }}"
+      register: check_db_roles_log_in
+      changed_when: false
+      failed_when: check_db_roles_log_in.rc != 0 or check_db_roles_log_in.stdout != item
+
+    - name: "database: a wrong password is refused"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname=postgres user={{ db_roles[0].name }} connect_timeout=15"
+          - -XAtc
+          - select 1
+      environment:
+        PGPASSWORD: not-the-password
+      register: check_db_wrong_password_refused
+      changed_when: false
+      failed_when: >-
+        check_db_wrong_password_refused.rc == 0 or
+        'password authentication failed' not in check_db_wrong_password_refused.stderr
+
+    # Postgres's own view of pg_hba.conf: every TCP rule is scram-sha-256 from
+    # an allowed network (no trust/md5, no 0.0.0.0/0).
+    - name: "database: TCP logins need scram-sha-256 and come only from {{ db_hba_networks | join(', ') }}"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ incus_client_bin }}"
+          - exec
+          - "{{ db }}"
+          - --
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -XAtF
+          - " "
+          - -c
+          # Each TCP rule as network/prefix and its method.
+          - >-
+            select (select text(set_masklen(address::inet, n)) from generate_series(0, 128) n
+                    where n <= case family(address::inet) when 4 then 32 else 128 end
+                      and netmask(set_masklen(address::inet, n)) = netmask::inet),
+                   auth_method
+            from pg_hba_file_rules where type <> 'local'
+      vars:
+        allowed: "{{ db_hba_networks + ['127.0.0.1/32', '::1/128'] }}"
+      register: check_db_hba_scram_from_allowed_networks
+      changed_when: false
+      failed_when: >-
+        check_db_hba_scram_from_allowed_networks.rc != 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | length == 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | map('split') | map('first')
+          | reject('in', allowed) | list | length > 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | map('split')
+          | map(attribute=1) | reject('equalto', 'scram-sha-256') | list | length > 0
 
 # Keep this play last.
 - name: "Verify: summary"

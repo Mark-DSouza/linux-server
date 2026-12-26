@@ -49,3 +49,21 @@ db_port: 5432
 # Custom Incus storage volume holding the data, so the container can be
 # rebuilt without losing it.
 db_data_volume: db-data
+# Networks allowed to log in over TCP (scram-sha-256). WSL's connections come
+# through the Tailscale subnet router, which SNATs them to the host's incusbr0
+# address (10.77.0.1), so the bridge subnet covers them.
+db_hba_networks:
+  - "{{ incus_bridge_subnet }}"
+
+# Databases and roles, created by `ansible-playbook site.yml --tags database`.
+# Each role's password is a vault_db_password_<role> in vault.yml. Removing an
+# entry here does not drop anything.
+db_roles:
+  - name: app
+    password: "{{ vault_db_password_app }}"
+db_databases:
+  - name: app
+    owner: app
+
+# psql in WSL (user-level, no sudo), installed by the database role.
+db_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/psql"

@@ -1,2 +1,133 @@
-- name: Placeholder
-  ansible.builtin.ping:
+# Runs on the db container (inventory group incus_instances), as root.
+# The data lives on the db_data_volume custom volume mounted at
+# db_data_path, so a rebuilt container finds the existing cluster there and
+# adopts it instead of creating a new one.
+
+# Fixed ids, created before the package, so the account always owns the data
+# on the volume, whatever order a new container installs things in.
+- name: Create the postgres group
+  ansible.builtin.group:
+    name: postgres
+    gid: "{{ db_postgres_gid }}"
+    system: true
+
+- name: Create the postgres user
+  ansible.builtin.user:
+    name: postgres
+    uid: "{{ db_postgres_uid }}"
+    group: postgres
+    system: true
+    home: "{{ db_data_path }}"
+    create_home: false
+    shell: /bin/bash
+    comment: PostgreSQL administrator
+
+- name: Hand the data volume to postgres
+  ansible.builtin.file:
+    path: "{{ db_data_path }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0755"
+
+# The cluster is created (or adopted) below, not by the package.
+- name: Create /etc/postgresql-common/createcluster.d
+  ansible.builtin.file:
+    path: /etc/postgresql-common/createcluster.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Don't let the package create a cluster
+  ansible.builtin.copy:
+    dest: /etc/postgresql-common/createcluster.d/10-homeserver.conf
+    content: |
+      # Managed by Ansible (roles/database): the role creates or adopts the cluster.
+      create_main_cluster = false
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install PostgreSQL from Ubuntu's archive
+  ansible.builtin.apt:
+    name: [postgresql, python3-psycopg2]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 600
+
+- name: Find the installed PostgreSQL major version
+  ansible.builtin.find:
+    paths: /usr/lib/postgresql
+    file_type: directory
+    patterns: ["[0-9]*"]
+  register: db_pg_versions
+
+- name: Remember the PostgreSQL version
+  ansible.builtin.set_fact:
+    db_pg_version: >-
+      {{ db_pg_versions.files | map(attribute='path') | map('basename')
+         | map('int') | max }}
+
+- name: Check for the {{ db_pg_version }}/main cluster
+  ansible.builtin.stat:
+    path: /etc/postgresql/{{ db_pg_version }}/main/postgresql.conf
+  register: db_cluster_conf
+
+# pg_createcluster adopts an existing data directory (a rebuilt container)
+# and writes fresh config for it; otherwise it initialises a new cluster.
+- name: Create or adopt the {{ db_pg_version }}/main cluster
+  ansible.builtin.command: pg_createcluster {{ db_pg_version }} main
+  when: not db_cluster_conf.stat.exists
+  changed_when: true
+
+- name: Tune PostgreSQL for small RAM
+  ansible.builtin.template:
+    src: postgresql.conf.j2
+    dest: /etc/postgresql/{{ db_pg_version }}/main/conf.d/10-homeserver.conf
+    owner: postgres
+    group: postgres
+    mode: "0644"
+  notify: Restart PostgreSQL
+
+- name: Allow scram-sha-256 logins from {{ db_hba_networks | join(', ') }}
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: /etc/postgresql/{{ db_pg_version }}/main/pg_hba.conf
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  notify: Restart PostgreSQL
+
+- name: Start PostgreSQL now and at boot
+  ansible.builtin.systemd_service:
+    name: postgresql@{{ db_pg_version }}-main
+    state: started
+    enabled: true
+
+- name: Apply PostgreSQL settings
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the declared roles
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: "{{ item.name }}"
+    password: "{{ item.password }}"
+    login_unix_socket: /var/run/postgresql
+  loop: "{{ db_roles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Create the declared databases
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_db:
+    name: "{{ item.name }}"
+    owner: "{{ item.owner }}"
+    login_unix_socket: /var/run/postgresql
+  loop: "{{ db_databases }}"
+  loop_control:
+    label: "{{ item.name }} (owner {{ item.owner }})"
