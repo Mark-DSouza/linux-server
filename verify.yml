@@ -1,0 +1,124 @@
+# Acceptance checks, run from WSL against the live server:
+#   ansible-playbook verify.yml
+# Each check is a named task; a failure names the capability that broke.
+# Register each check's result as check_<name> so the summary picks it up.
+# Checks observe behaviour from the outside wherever possible.
+
+- name: "Verify: access"
+  hosts: homeserver
+  gather_facts: false
+  # Run every check even if one fails; the summary play reports them all.
+  ignore_errors: true
+  vars:
+    target: "{{ ansible_host }}"
+    ssh_opts: >-
+      -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+  tasks:
+    - name: "access: root can log in with the WSL key"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        root@{{ target }} id -un
+      register: check_root_key_login
+      changed_when: false
+      failed_when: check_root_key_login.rc != 0 or check_root_key_login.stdout != 'root'
+
+    - name: "access: root password login is refused"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PubkeyAuthentication=no -o PreferredAuthentications=password
+        root@{{ target }} true
+      register: check_root_password_refused
+      changed_when: false
+      failed_when: check_root_password_refused.rc == 0 or 'Permission denied' not in check_root_password_refused.stderr
+
+    - name: "access: sshd does not permit root password login (effective config for a LAN client)"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        sshd -T -C user=root,host=lan-client,addr=192.168.0.100
+        | grep '^permitrootlogin '
+      args:
+        executable: /bin/bash
+      register: check_root_password_disabled_in_sshd
+      changed_when: false
+      failed_when: >-
+        check_root_password_disabled_in_sshd.rc != 0 or
+        check_root_password_disabled_in_sshd.stdout not in
+        ['permitrootlogin prohibit-password', 'permitrootlogin without-password', 'permitrootlogin no']
+
+    - name: "access: mark can log in with the WSL key"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        mark@{{ target }} id -un
+      register: check_mark_key_login
+      changed_when: false
+      failed_when: check_mark_key_login.rc != 0 or check_mark_key_login.stdout != 'mark'
+
+    - name: "access: sshd offers password login to mark"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        sshd -T -C user=mark,host=lan-client,addr=192.168.0.100
+        | grep '^passwordauthentication '
+      args:
+        executable: /bin/bash
+      register: check_mark_password_offered
+      changed_when: false
+      failed_when: >-
+        check_mark_password_offered.rc != 0 or
+        check_mark_password_offered.stdout != 'passwordauthentication yes'
+
+    - name: "access: mark can sudo to root"
+      ansible.builtin.command: sudo -l -U mark
+      register: check_mark_sudo
+      changed_when: false
+      failed_when: >-
+        check_mark_sudo.rc != 0 or '(ALL : ALL) ALL' not in check_mark_sudo.stdout
+
+- name: "Verify: firewall"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tasks:
+    - name: "firewall: ufw is active and denies incoming by default"
+      ansible.builtin.command: ufw status verbose
+      register: check_ufw_active_default_deny
+      changed_when: false
+      failed_when: >-
+        'Status: active' not in check_ufw_active_default_deny.stdout or
+        'deny (incoming)' not in check_ufw_active_default_deny.stdout
+
+    - name: "firewall: SSH is allowed only from the home network"
+      vars:
+        ssh_rules: >-
+          {{ check_ufw_active_default_deny.stdout_lines
+             | select('match', '^(22|OpenSSH|22/tcp)[ (]')
+             | list }}
+      ansible.builtin.assert:
+        that:
+          - ssh_rules | length > 0
+          - ssh_rules | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$') | list | length == 0
+        fail_msg: "Unexpected SSH rules: {{ ssh_rules }}"
+        quiet: true
+      register: check_ufw_ssh_lan_only
+
+# Keep this play last.
+- name: "Verify: summary"
+  hosts: homeserver
+  gather_facts: false
+  tasks:
+    - name: "summary: every check passed"
+      vars:
+        check_names: "{{ query('ansible.builtin.varnames', '^check_') }}"
+        failed_checks: >-
+          {{ check_names
+             | zip(query('ansible.builtin.vars', *check_names))
+             | selectattr('1.failed', 'defined') | selectattr('1.failed')
+             | map('first') | map('regex_replace', '^check_', '') | list }}
+      ansible.builtin.assert:
+        that: failed_checks | length == 0
+        fail_msg: "Failed checks: {{ failed_checks | join(', ') }}"
+        success_msg: "All checks passed"
