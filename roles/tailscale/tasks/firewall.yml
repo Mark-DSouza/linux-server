@@ -9,3 +9,13 @@
     proto: tcp
     comment: "{{ {'22': 'SSH', '8443': 'Incus API/UI'}[item] | default('Port ' ~ item) }} from Tailscale"
   loop: "{{ tailscale_ufw_ports }}"
+
+# Route tailnet traffic to the advertised Incus subnet. Replies come back
+# through conntrack (ufw allows established forwarded traffic).
+- name: Allow forwarding from Tailscale to the Incus bridge
+  community.general.ufw:
+    rule: allow
+    route: true
+    interface_in: "{{ tailscale_interface }}"
+    interface_out: incusbr0
+    comment: Tailscale to Incus instances

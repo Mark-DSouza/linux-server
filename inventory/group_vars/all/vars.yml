@@ -14,6 +14,9 @@ tailscale_hostname: homeserver
 tailscale_interface: tailscale0
 # TCP ports allowed in from the tailnet: SSH and the Incus API/UI.
 tailscale_ufw_ports: ["22", "8443"]
+# Subnets advertised to the tailnet: the Incus bridge, so instances are
+# reachable from WSL at their own addresses. Approve once in the admin console.
+tailscale_advertise_routes: ["{{ incus_bridge_subnet }}"]
 # Tailscale CLI on the control node, used by verify to see the tailnet from
 # WSL. WSL routes through the Windows client, so this is tailscale.exe.
 tailscale_local_cli: "/mnt/c/Program Files/Tailscale/tailscale.exe"

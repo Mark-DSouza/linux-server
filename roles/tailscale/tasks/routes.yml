@@ -1,0 +1,30 @@
+# Advertise the Incus bridge subnet so tailnet devices (WSL via Windows
+# Tailscale) reach instances at their own 10.77.0.x addresses. The homelab
+# owner approves the route once in the admin console.
+
+# Incus turns forwarding on when it starts the bridge; make it explicit and
+# persistent so the route doesn't depend on that.
+- name: Turn on IPv4 forwarding
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_file: /etc/sysctl.d/60-homeserver-forwarding.conf
+    state: present
+    reload: true
+
+# Read only the advertised routes: the full prefs include account details.
+- name: Read the advertised routes
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    tailscale debug prefs
+    | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("AdvertiseRoutes") or []))'
+  args:
+    executable: /bin/bash
+  register: tailscale_advertised_routes
+  changed_when: false
+
+- name: Advertise {{ tailscale_advertise_routes | join(', ') }}
+  ansible.builtin.command:
+    argv: [tailscale, set, "--advertise-routes={{ tailscale_advertise_routes | join(',') }}"]
+  when: (tailscale_advertised_routes.stdout | from_json | sort) != (tailscale_advertise_routes | sort)
+  changed_when: true
