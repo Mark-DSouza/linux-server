@@ -15,13 +15,15 @@
     default: allow
     direction: outgoing
 
-- name: Allow SSH from the home network
-  community.general.ufw:
-    rule: allow
-    src: "{{ lan_subnet }}"
-    port: "22"
-    proto: tcp
-    comment: SSH from LAN
+# Declarative: SSH rules for an old lan_subnet are deleted (but never one
+# that lets the current SSH session in).
+- name: SSH from the home network
+  ansible.builtin.import_role:
+    name: ufw_rules
+  vars:
+    ufw_rules_owner: base
+    ufw_rules:
+      - "allow from {{ lan_subnet }} to any port 22 proto tcp comment 'base: SSH from LAN'"
 
 - name: Enable ufw
   community.general.ufw:
