@@ -7,3 +7,6 @@ base_sshd_dropin: /etc/ssh/sshd_config.d/00-homeserver.conf
 base_zram_size: ram / 2
 base_zram_algorithm: zstd
 base_zram_priority: 100
+
+# Netplan file this role owns (Ethernet only; Wi-Fi stays in the installer's).
+base_netplan_ethernet: /etc/netplan/90-homeserver-ethernet.yaml

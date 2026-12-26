@@ -27,3 +27,15 @@
     name: homeserver-wifi-powersave-off.service
     state: restarted
     daemon_reload: true
+
+# Generate checks the merged config first; reload then applies the changed
+# networkd files without bouncing the Wi-Fi link.
+- name: Generate netplan config
+  ansible.builtin.command: netplan generate
+  changed_when: true
+  listen: Apply netplan
+
+- name: Reload networkd
+  ansible.builtin.command: networkctl reload
+  changed_when: true
+  listen: Apply netplan

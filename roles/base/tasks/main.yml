@@ -21,3 +21,7 @@
 - name: Wi-Fi power saving
   ansible.builtin.import_tasks: wifi.yml
   tags: [wifi]
+
+- name: Network
+  ansible.builtin.import_tasks: network.yml
+  tags: [network]
