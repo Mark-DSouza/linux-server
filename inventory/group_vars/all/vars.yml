@@ -8,3 +8,7 @@ admin_user: mark
 
 # Home network allowed to reach SSH (Tailscale is added by the tailscale role).
 lan_subnet: 192.168.0.0/24
+
+# Network interfaces (Wi-Fi in use now; Ethernet for when a cable is bought).
+wifi_interface: wlp2s0
+ethernet_interface: enp1s0

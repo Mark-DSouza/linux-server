@@ -172,6 +172,20 @@
         check_sleep_disabled.stdout_lines[:5] | reject('eq', 'masked') | list | length > 0 or
         check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
 
+    - name: "host: Wi-Fi power saving is off"
+      ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
+      register: check_wifi_power_save_off
+      changed_when: false
+      failed_when: >-
+        check_wifi_power_save_off.rc != 0 or
+        check_wifi_power_save_off.stdout | trim != 'Power save: off'
+
+    - name: "host: Wi-Fi power saving is turned off again at every boot"
+      ansible.builtin.command: systemctl is-enabled homeserver-wifi-powersave-off.service
+      register: check_wifi_power_save_at_boot
+      changed_when: false
+      failed_when: check_wifi_power_save_at_boot.stdout != 'enabled'
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

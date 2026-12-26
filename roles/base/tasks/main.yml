@@ -17,3 +17,7 @@
 - name: Lid and sleep
   ansible.builtin.import_tasks: power.yml
   tags: [power]
+
+- name: Wi-Fi power saving
+  ansible.builtin.import_tasks: wifi.yml
+  tags: [wifi]

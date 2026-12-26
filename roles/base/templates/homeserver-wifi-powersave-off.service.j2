@@ -1,0 +1,13 @@
+# Managed by Ansible (base role).
+[Unit]
+Description=Turn off Wi-Fi power saving on {{ wifi_interface }}
+BindsTo=sys-subsystem-net-devices-{{ wifi_interface }}.device
+After=sys-subsystem-net-devices-{{ wifi_interface }}.device netplan-wpa-{{ wifi_interface }}.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iw dev {{ wifi_interface }} set power_save off
+
+[Install]
+WantedBy=sys-subsystem-net-devices-{{ wifi_interface }}.device
