@@ -39,3 +39,33 @@ incus_bridge_subnet: 10.77.0.0/24
 # trusted client certificate, stays in ~/.config/incus, outside the repo.
 incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
 incus_remote: homeserver
+
+# Garage S3 (roles/garage), in the `garage` system container on incusbr0.
+# The fixed address keeps the S3 endpoint stable (the db container is .20).
+garage_instance: garage
+garage_ipv4: 10.77.0.10
+garage_s3_port: 3900
+garage_s3_region: garage
+garage_s3_endpoint: "http://{{ garage_ipv4 }}:{{ garage_s3_port }}"
+# Buckets to create. Removing one here doesn't delete it in Garage.
+garage_buckets: [general, pgbackrest]
+# Access keys, imported with fixed IDs and secrets from vault.yml. Each lists
+# its buckets and permissions (read, write, owner); others are revoked.
+garage_keys:
+  - name: wsl
+    id: "{{ vault_garage_wsl_key_id }}"
+    secret: "{{ vault_garage_wsl_secret_key }}"
+    buckets:
+      general: { read: true, write: true, owner: true }
+      pgbackrest: { read: true, write: false, owner: false }
+  - name: pgbackrest
+    id: "{{ vault_garage_pgbackrest_key_id }}"
+    secret: "{{ vault_garage_pgbackrest_secret_key }}"
+    buckets:
+      pgbackrest: { read: true, write: true, owner: true }
+# AWS CLI profile in WSL (~/.aws/config and ~/.aws/credentials, outside the
+# repo), using the `wsl` key.
+garage_aws_profile: homeserver
+garage_aws_profile_key: wsl
+# AWS CLI v2 in WSL, installed as the user (no sudo).
+garage_aws_cli: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/aws"

@@ -533,6 +533,171 @@
           changed_when: false
           when: verify_instance is defined
 
+- name: "Verify: garage"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  vars:
+    incus: "{{ incus_client_bin }}"
+    aws: "{{ garage_aws_cli }} --profile {{ garage_aws_profile }}"
+    instance: "{{ (garage_instance_info.stdout | default('{}', true) | from_json).metadata | default({}) }}"
+    scratch: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/homeserver-verify"
+    pgbackrest_key: "{{ garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first }}"
+  tasks:
+    - name: "garage: read the {{ garage_instance }} container from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} query {{ incus_remote }}:/1.0/instances/{{ garage_instance }}?recursion=1
+      register: garage_instance_info
+      changed_when: false
+      failed_when: false
+
+    - name: "garage: container runs with a memory limit, autostart and the fixed address {{ garage_ipv4 }}"
+      ansible.builtin.assert:
+        that:
+          - garage_instance_info.rc == 0
+          - instance.type == 'container'
+          - instance.status == 'Running'
+          - instance.config['limits.memory'] | default('') | length > 0
+          - instance.config['boot.autostart'] | default('') == 'true'
+          - instance.expanded_devices.eth0['ipv4.address'] | default('') == garage_ipv4
+          - >-
+            instance.state.network.eth0.addresses | default([])
+            | selectattr('family', 'equalto', 'inet')
+            | map(attribute='address') | list == [garage_ipv4]
+        fail_msg: >-
+          {{ garage_instance }}: rc={{ garage_instance_info.rc }},
+          status={{ instance.status | default('missing') }},
+          config={{ instance.config | default({}) | dict2items
+                    | selectattr('key', 'in', ['limits.memory', 'boot.autostart']) | items2dict }}
+        quiet: true
+      register: check_garage_container
+
+    - name: "garage: data lives on a custom storage volume (survives a rebuild)"
+      vars:
+        data_disks: >-
+          {{ instance.expanded_devices | default({}) | dict2items | map(attribute='value')
+             | selectattr('type', 'equalto', 'disk')
+             | selectattr('path', 'equalto', '/var/lib/garage')
+             | selectattr('source', 'defined') | list }}
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} --
+        sh -c 'findmnt -n -o TARGET --target /var/lib/garage/meta;
+        findmnt -n -o TARGET --target /var/lib/garage/data;
+        grep -E "^(metadata|data)_dir" /etc/garage.toml'
+      register: check_garage_data_on_volume
+      changed_when: false
+      failed_when: >-
+        check_garage_data_on_volume.rc != 0 or
+        data_disks | length != 1 or
+        check_garage_data_on_volume.stdout_lines[:2] != ['/var/lib/garage', '/var/lib/garage'] or
+        check_garage_data_on_volume.stdout_lines[2:] | reject('search', '"/var/lib/garage/') | list | length > 0
+
+    - name: "garage: the service is enabled and running {{ garage_version | default('') }}"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} --
+        sh -c 'systemctl is-enabled garage; systemctl is-active garage'
+      register: check_garage_service
+      changed_when: false
+      failed_when: check_garage_service.stdout_lines != ['enabled', 'active']
+
+    - name: "garage: the {{ garage_aws_profile }} AWS profile sees the declared buckets"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ aws }} s3api list-buckets --query 'Buckets[].Name' --output json
+      register: check_garage_buckets
+      changed_when: false
+      failed_when: >-
+        check_garage_buckets.rc != 0 or
+        garage_buckets | difference(check_garage_buckets.stdout | from_json) | length > 0
+
+    - name: "garage: aws s3 cp round trip from WSL (upload, download, compare, delete)"
+      delegate_to: localhost
+      block:
+        - name: "garage: make a random file"
+          ansible.builtin.shell: >-
+            mkdir -p {{ scratch }} &&
+            head -c 3145728 /dev/urandom > {{ scratch }}/garage-up &&
+            sha256sum < {{ scratch }}/garage-up
+          register: garage_up
+          changed_when: false
+
+        - name: "garage: upload, download and delete it with aws s3"
+          vars:
+            object: "s3://general/verify/{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+          ansible.builtin.shell: >-
+            set -e;
+            {{ aws }} s3 cp --no-progress {{ scratch }}/garage-up {{ object }};
+            {{ aws }} s3 cp --no-progress {{ object }} {{ scratch }}/garage-down;
+            sha256sum < {{ scratch }}/garage-down;
+            {{ aws }} s3 rm {{ object }};
+            if {{ aws }} s3api head-object --bucket general --key {{ object | regex_replace('^s3://general/', '') }} 2>/dev/null;
+            then echo still-there; else echo deleted; fi
+          register: check_garage_s3_round_trip
+          changed_when: false
+          failed_when: >-
+            check_garage_s3_round_trip.rc != 0 or
+            garage_up.stdout not in check_garage_s3_round_trip.stdout_lines or
+            check_garage_s3_round_trip.stdout_lines[-1] != 'deleted'
+      always:
+        - name: "garage: remove the local test files"
+          ansible.builtin.file:
+            path: "{{ scratch }}/{{ item }}"
+            state: absent
+          loop: [garage-up, garage-down]
+          changed_when: false
+
+    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        echo marker | aws s3 cp - s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-write-ok;
+        aws s3 rm s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-delete-ok;
+        aws s3 ls s3://general/ >/dev/null 2>&1 || echo general-refused
+      environment:
+        PATH: "{{ garage_aws_cli | dirname }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+        AWS_CONFIG_FILE: /dev/null
+        AWS_SHARED_CREDENTIALS_FILE: /dev/null
+        AWS_ENDPOINT_URL: "{{ garage_s3_endpoint }}"
+        AWS_DEFAULT_REGION: "{{ garage_s3_region }}"
+        AWS_ACCESS_KEY_ID: "{{ pgbackrest_key.id }}"
+        AWS_SECRET_ACCESS_KEY: "{{ pgbackrest_key.secret }}"
+      register: check_garage_pgbackrest_key
+      changed_when: false
+      no_log: true
+      failed_when: >-
+        check_garage_pgbackrest_key.stdout_lines
+        != ['pgbackrest-write-ok', 'pgbackrest-delete-ok', 'general-refused']
+
+    - name: "garage: S3 answers from the Incus network (the host on incusbr0)"
+      ansible.builtin.command: >-
+        curl -s -o /dev/null -w '%{http_code}' --max-time 10 {{ garage_s3_endpoint }}/
+      register: check_garage_s3_from_incus_network
+      changed_when: false
+      failed_when: check_garage_s3_from_incus_network.stdout not in ['200', '403']
+
+    # S3 is reached at the container's own address (bridge, or the Tailscale
+    # subnet route); nothing Garage-related is opened on the host itself.
+    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"
+      ansible.builtin.shell: >-
+        ufw status | grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' || true;
+        ss -Hltn 'sport = :{{ garage_s3_port }}'
+      register: check_garage_not_on_host
+      changed_when: false
+      failed_when: check_garage_not_on_host.stdout | trim | length > 0
+
+    - name: "garage: the admin API and RPC ports are closed to WSL"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        for p in 3901 3903; do
+        timeout 10 bash -c "</dev/tcp/{{ garage_ipv4 }}/$p" 2>/dev/null && echo "open $p"; done; true
+      args:
+        executable: /bin/bash
+      register: check_garage_admin_closed
+      changed_when: false
+      failed_when: check_garage_admin_closed.stdout | trim | length > 0
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver
