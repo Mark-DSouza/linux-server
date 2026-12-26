@@ -14,7 +14,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the agreed design and order of work, and [d
 
 ```
 ansible.cfg                     inventory, roles path, Vault password file
-inventory/hosts.yml             the one host (LAN address until Tailscale is up)
+inventory/hosts.yml             the one host, by its Tailscale MagicDNS name (LAN fallback inside)
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
@@ -35,7 +35,7 @@ pipx install --include-deps ansible
 pipx ensurepath          # then open a new shell
 ```
 
-Ansible connects as `root` with your WSL key (`~/.ssh/id_ed25519`), which the installer put on the server. Check with `ssh root@192.168.0.62 true`.
+Ansible connects as `root` with your WSL key (`~/.ssh/id_ed25519`), which the installer put on the server, over Tailscale (see [Tailscale](#tailscale)). Check with `ssh root@homeserver.tail1a72b9.ts.net true`, or on the LAN `ssh root@192.168.0.62 true`.
 
 ### 2. Set up the Vault password
 
@@ -89,4 +89,25 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 
 - `root`: SSH key only (password login refused). Ansible and Claude use this.
 - `mark`: SSH key or password; `sudo` for root.
-- ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` only (Tailscale is added by the tailscale role).
+- ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
+
+## Tailscale
+
+`homeserver` joins your tailnet (node name `homeserver`), so you can reach it from anywhere with no router ports open. The `tailscale` role installs Tailscale from its official apt repository (Ubuntu doesn't package it), logs in once with an auth key from Vault, and allows SSH (22) and the Incus API/UI (8443) in on `tailscale0`. It doesn't advertise subnet routes. The server keeps its own DNS (`--accept-dns=false`).
+
+### Manual steps (homelab owner)
+
+1. Create a free account at <https://login.tailscale.com> and turn on MagicDNS (Admin console → DNS; on by default for new tailnets).
+2. Install Tailscale on Windows (<https://tailscale.com/download/windows>) and sign in. WSL routes through the Windows client, so nothing is needed inside WSL; MagicDNS names resolve in WSL through Windows.
+3. Admin console → Settings → Keys → **Generate auth key** (one-off, not reusable, not ephemeral). Put it in Vault as `vault_tailscale_authkey` with `ansible-vault edit inventory/group_vars/all/vault.yml`.
+4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
+   `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
+5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
+
+The auth key is only used for the first login: once the node is logged in, later runs skip `tailscale up`. A used one-off key can stay in Vault; to rejoin a wiped server, generate a new key and replace it.
+
+### Addressing
+
+The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
+
+LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
