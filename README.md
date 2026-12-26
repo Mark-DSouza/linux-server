@@ -92,11 +92,12 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 - `root`: SSH key only (password login refused). Ansible and Claude use this.
 - `mark`: SSH key or password; `sudo` for root.
 - ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
-- ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT); nothing is routed in to them yet.
+- ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT).
+- ufw: traffic routed in from `tailscale0` to `incusbr0` is allowed (the Tailscale subnet route, see [Reaching instances](#reaching-instances-from-wsl)); nothing is routed in from the LAN.
 
 ## Tailscale
 
-`homeserver` joins your tailnet (node name `homeserver`), so you can reach it from anywhere with no router ports open. The `tailscale` role installs Tailscale from its official apt repository (Ubuntu doesn't package it), logs in once with an auth key from Vault, and allows SSH (22) and the Incus API/UI (8443) in on `tailscale0`. It doesn't advertise subnet routes. The server keeps its own DNS (`--accept-dns=false`).
+`homeserver` joins your tailnet (node name `homeserver`), so you can reach it from anywhere with no router ports open. The `tailscale` role installs Tailscale from its official apt repository (Ubuntu doesn't package it), logs in once with an auth key from Vault, and allows SSH (22) and the Incus API/UI (8443) in on `tailscale0`. It also advertises the Incus subnet `10.77.0.0/24` as a route (see [Reaching instances](#reaching-instances-from-wsl)). The server keeps its own DNS (`--accept-dns=false`).
 
 ### Manual steps (homelab owner)
 
@@ -106,6 +107,7 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
    `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
 5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
+6. Admin console → Machines → `homeserver` → **Edit route settings** → tick **`10.77.0.0/24`** and save, to approve the subnet route (once; see below).
 
 The auth key is only used for the first login: once the node is logged in, later runs skip `tailscale up`. A used one-off key can stay in Vault; to rejoin a wiped server, generate a new key and replace it.
 
@@ -120,7 +122,7 @@ LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansibl
 The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
 
 - storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
-- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale will advertise this subnet (#7).
+- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet.
 - API on port 8443 on every address; ufw decides who can reach it.
 
 ### The `incus` client in WSL
@@ -128,7 +130,7 @@ The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and set
 The role also sets up WSL as the current user (no sudo):
 
 - builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
-- asks the server for a trust token and adds the remote `homeserver` (`https://192.168.0.62:8443`), then makes it the default remote.
+- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e ansible_host=192.168.0.62` points it at the LAN address until the next normal run.)
 
 The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
 
@@ -141,6 +143,17 @@ incus launch images:ubuntu/24.04 vm1 --vm -c limits.memory=1GiB   # only when a 
 ```
 
 Images come from the `images:` remote (images.linuxcontainers.org); the server caches them.
+
+### Reaching instances from WSL
+
+Instances get addresses on `10.77.0.0/24`, which `homeserver` advertises as a Tailscale subnet route, so from WSL (home or away) you reach an instance at its own address, e.g. `curl http://10.77.0.23:8000/`. The path is WSL → Windows Tailscale → `homeserver` (IPv4 forwarding on, ufw routes `tailscale0` → `incusbr0`) → the instance. Find an address with `incus list`.
+
+Homelab owner's part, once:
+
+1. **Approve the route**: Admin console → Machines → `homeserver` (shows a *Subnets* badge) → ⋯ → **Edit route settings** → tick `10.77.0.0/24` → Save. Until then the route is advertised but no device uses it.
+2. **Accept routes on Windows**: the Windows client accepts subnet routes by default (tray icon → Settings/Preferences → **Use Tailscale subnets** ticked). WSL uses Windows' routes, so nothing is needed inside WSL.
+
+`verify` launches a container, connects to a port in it from WSL at its 10.77.0.x address, then deletes it.
 
 ### Web UI
 
