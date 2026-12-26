@@ -10,3 +10,6 @@ base_zram_priority: 100
 
 # Netplan file this role owns (Ethernet only; Wi-Fi stays in the installer's).
 base_netplan_ethernet: /etc/netplan/90-homeserver-ethernet.yaml
+
+# Login warning when any filesystem is at least this full (percent).
+base_disk_warn_percent: 85

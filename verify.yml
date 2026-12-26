@@ -208,6 +208,22 @@
         (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
         (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
 
+    - name: "host: the login message warns when a disk is nearly full"
+      # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
+      ansible.builtin.shell: >-
+        echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
+        echo "high=$(DISK_WARN_PERCENT=101 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')"
+      register: check_disk_usage_warning
+      changed_when: false
+      failed_when: >-
+        check_disk_usage_warning.stdout_lines | first == 'low=0' or
+        check_disk_usage_warning.stdout_lines | last != 'high=0'
+
+    - name: "host: btop is installed"
+      ansible.builtin.command: btop --version
+      register: check_btop
+      changed_when: false
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Managed by Ansible (base role).
+# Login message: warn about any real filesystem at or above the threshold.
+threshold="${DISK_WARN_PERCENT:-{{ base_disk_warn_percent }}}"
+full=$(df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null \
+  | awk -v t="$threshold" 'NR > 1 { use = $5; sub("%", "", use)
+      if (use + 0 >= t) printf "  %s is %s%% full (%s)\n", $6, use, $1 }')
+if [ -n "$full" ]; then
+  printf '\n*** Disk usage warning (%s%% or more used) ***\n%s\n' "$threshold" "$full"
+fi

@@ -25,3 +25,7 @@
 - name: Network
   ansible.builtin.import_tasks: network.yml
   tags: [network]
+
+- name: Login message and tools
+  ansible.builtin.import_tasks: login.yml
+  tags: [login]
