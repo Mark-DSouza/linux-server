@@ -25,9 +25,9 @@ tailscale_local_cli: "/mnt/c/Program Files/Tailscale/tailscale.exe"
 wifi_interface: wlp2s0
 ethernet_interface: enp1s0
 
-# ideapad battery conservation mode (charge limit ~60%). Off while the battery
-# is dead; set to true once the replacement battery is fitted.
-battery_conservation_mode: false
+# ideapad battery conservation mode (charge limit ~60%). On since the battery
+# was replaced (2026-12-26).
+battery_conservation_mode: true
 
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
