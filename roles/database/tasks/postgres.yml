@@ -75,11 +75,32 @@
     path: /etc/postgresql/{{ db_pg_version }}/main/postgresql.conf
   register: db_cluster_conf
 
-# pg_createcluster adopts an existing data directory (a rebuilt container)
-# and writes fresh config for it; otherwise it initialises a new cluster.
-- name: Create or adopt the {{ db_pg_version }}/main cluster
-  ansible.builtin.command: pg_createcluster {{ db_pg_version }} main
+# No config for the cluster: a new container. If the volume already holds a
+# cluster (a rebuild), set it aside, let pg_createcluster write Debian's
+# standard config with a throwaway cluster, then put the real data back in
+# its place. (pg_createcluster's own adoption needs the config files inside
+# the data directory, which Debian never keeps there.) The templates below
+# then add this role's settings, exactly as on the first build.
+- name: Create the {{ db_pg_version }}/main cluster, or adopt the one on the volume
+  ansible.builtin.shell: |
+    set -eu
+    data={{ db_data_path }}/{{ db_pg_version }}/main
+    rm -rf /etc/postgresql/{{ db_pg_version }}/main
+    if [ -e "$data/PG_VERSION" ] || [ -e "$data.adopt/PG_VERSION" ]; then
+      [ -e "$data.adopt" ] || mv "$data" "$data.adopt"
+      rm -rf "$data"
+      pg_createcluster {{ db_pg_version }} main
+      rm -rf "$data"
+      mv "$data.adopt" "$data"
+      echo adopted
+    else
+      pg_createcluster {{ db_pg_version }} main
+      echo created
+    fi
+  args:
+    executable: /bin/bash
   when: not db_cluster_conf.stat.exists
+  register: db_cluster_create
   changed_when: true
 
 - name: Tune PostgreSQL for small RAM
