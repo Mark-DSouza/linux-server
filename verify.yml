@@ -137,6 +137,17 @@
       register: check_reboot_notice
       changed_when: false
 
+    - name: "host: zram swap is active and used before the swap file"
+      ansible.builtin.command: swapon --show=NAME,PRIO --noheadings --raw
+      register: check_zram_swap
+      changed_when: false
+      vars:
+        swaps: "{{ dict(check_zram_swap.stdout_lines | map('split') | list) }}"
+      failed_when: >-
+        check_zram_swap.rc != 0 or
+        '/dev/zram0' not in swaps or '/swap.img' not in swaps or
+        (swaps['/dev/zram0'] | int) <= (swaps['/swap.img'] | int)
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

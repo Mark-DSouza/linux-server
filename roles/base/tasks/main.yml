@@ -9,3 +9,7 @@
 - name: Automatic updates
   ansible.builtin.import_tasks: updates.yml
   tags: [updates]
+
+- name: Swap
+  ansible.builtin.import_tasks: swap.yml
+  tags: [swap]

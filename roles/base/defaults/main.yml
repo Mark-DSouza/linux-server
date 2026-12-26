@@ -1,3 +1,9 @@
 # Path of the sshd drop-in this role owns. "00-" sorts first, and the first
 # value sshd reads for a setting wins, so this overrides 50-cloud-init.conf.
 base_sshd_dropin: /etc/ssh/sshd_config.d/00-homeserver.conf
+
+# zram swap (systemd-zram-generator). The size is an expression over the RAM
+# in MiB; the priority is above the swap file's (-1), so zram is used first.
+base_zram_size: ram / 2
+base_zram_algorithm: zstd
+base_zram_priority: 100
