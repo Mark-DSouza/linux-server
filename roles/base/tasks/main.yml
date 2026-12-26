@@ -5,3 +5,7 @@
 - name: Firewall
   ansible.builtin.import_tasks: firewall.yml
   tags: [firewall]
+
+- name: Automatic updates
+  ansible.builtin.import_tasks: updates.yml
+  tags: [updates]

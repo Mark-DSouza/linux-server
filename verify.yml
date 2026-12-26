@@ -105,6 +105,38 @@
         quiet: true
       register: check_ufw_ssh_lan_only
 
+- name: "Verify: host"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tasks:
+    - name: "host: unattended security upgrades are on, automatic restart is off"
+      ansible.builtin.shell: >-
+        apt-config dump
+        | grep -E '^(APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)|Unattended-Upgrade::(Automatic-Reboot|Allowed-Origins::)) '
+      register: check_unattended_upgrades
+      changed_when: false
+      failed_when: >-
+        check_unattended_upgrades.rc != 0 or
+        'APT::Periodic::Unattended-Upgrade "1";' not in check_unattended_upgrades.stdout or
+        'APT::Periodic::Update-Package-Lists "1";' not in check_unattended_upgrades.stdout or
+        '-security";' not in check_unattended_upgrades.stdout or
+        'Unattended-Upgrade::Automatic-Reboot "false";' not in check_unattended_upgrades.stdout
+
+    - name: "host: the apt upgrade timer is active"
+      ansible.builtin.command: systemctl is-active apt-daily-upgrade.timer
+      register: check_apt_upgrade_timer
+      changed_when: false
+      failed_when: check_apt_upgrade_timer.stdout != 'active'
+
+    - name: "host: a pending restart is announced at login"
+      ansible.builtin.shell: >-
+        test -x /etc/update-motd.d/98-reboot-required &&
+        test -x /usr/lib/update-notifier/update-motd-reboot-required &&
+        grep -Eq '^session\s+optional\s+pam_motd\.so\s+motd=/run/motd\.dynamic' /etc/pam.d/sshd
+      register: check_reboot_notice
+      changed_when: false
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver
