@@ -35,6 +35,8 @@ pipx install --include-deps ansible
 pipx ensurepath          # then open a new shell
 ```
 
+The incus role also builds the `incus` client for WSL with Go (see [Incus](#incus-ec2)), so Go must be on your `PATH` (a user-level install in `~/.local` is fine).
+
 Ansible connects as `root` with your WSL key (`~/.ssh/id_ed25519`), which the installer put on the server, over Tailscale (see [Tailscale](#tailscale)). Check with `ssh root@homeserver.tail1a72b9.ts.net true`, or on the LAN `ssh root@192.168.0.62 true`.
 
 ### 2. Set up the Vault password
@@ -90,6 +92,7 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 - `root`: SSH key only (password login refused). Ansible and Claude use this.
 - `mark`: SSH key or password; `sudo` for root.
 - ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
+- ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT); nothing is routed in to them yet.
 
 ## Tailscale
 
@@ -111,3 +114,43 @@ The auth key is only used for the first login: once the node is logged in, later
 The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
 
 LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+
+## Incus (EC2)
+
+The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
+
+- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
+- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale will advertise this subnet (#7).
+- API on port 8443 on every address; ufw decides who can reach it.
+
+### The `incus` client in WSL
+
+The role also sets up WSL as the current user (no sudo):
+
+- builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
+- asks the server for a trust token and adds the remote `homeserver` (`https://192.168.0.62:8443`), then makes it the default remote.
+
+The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
+
+```bash
+incus launch images:ubuntu/24.04 web          # system container (default remote is homeserver)
+incus exec web -- bash
+incus list
+incus stop web && incus delete web
+incus launch images:ubuntu/24.04 vm1 --vm -c limits.memory=1GiB   # only when a VM is really needed
+```
+
+Images come from the `images:` remote (images.linuxcontainers.org); the server caches them.
+
+### Web UI
+
+Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from the third-party Zabbly repository), so `https://homeserver:8443` serves the API only. Use the CLI for now.
+
+### Conventions and RAM budget
+
+The laptop has 3.0 GiB RAM, so:
+
+- **System containers by default.** They share the host kernel and cost little more than the processes in them.
+- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
+- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB, `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
+- `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.

@@ -7,4 +7,5 @@
   roles:
     - { role: base, tags: [base] }
     - { role: tailscale, tags: [tailscale] }
-    # Later layers, in order: incus, garage, database
+    - { role: incus, tags: [incus] }
+    # Later layers, in order: garage, database

@@ -1,0 +1,35 @@
+# Assumes the base role has enabled ufw (default deny in, deny routed).
+
+- name: Allow the Incus API and web UI from the home network
+  community.general.ufw:
+    rule: allow
+    src: "{{ lan_subnet }}"
+    port: "{{ incus_https_port | string }}"
+    proto: tcp
+    comment: Incus API/UI from LAN
+
+# Instances need the host's dnsmasq on incusbr0 for DHCP and DNS; nothing
+# else on the host is opened to them (not even the Incus API).
+- name: Allow DHCP and DNS from instances to the host
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: incusbr0
+    port: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    comment: "Incus {{ item.what }} on incusbr0"
+  loop:
+    - { port: "67", proto: udp, what: DHCP }
+    - { port: "53", proto: udp, what: DNS }
+    - { port: "53", proto: tcp, what: DNS }
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }}"
+
+# ufw drops forwarded traffic by default; let instances out (NAT to the LAN
+# and internet). Replies come back through conntrack.
+- name: Allow forwarding out of incusbr0
+  community.general.ufw:
+    rule: allow
+    route: true
+    interface_in: incusbr0
+    comment: Incus instances egress
