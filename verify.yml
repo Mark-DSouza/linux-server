@@ -111,6 +111,18 @@
         quiet: true
       register: check_ufw_ssh_lan_and_tailscale_only
 
+    # Rules are declarative: each one carries its role's comment prefix, so a
+    # rule nobody declares (left over, or added by hand) shows up here.
+    - name: "firewall: every ufw rule is declared by a role"
+      ansible.builtin.command: ufw show added
+      register: check_ufw_rules_all_declared
+      changed_when: false
+      failed_when: >-
+        check_ufw_rules_all_declared.stdout_lines
+        | select('match', '^ufw ')
+        | reject('search', " comment '(base|incus|tailscale): [^']*'$")
+        | list | length > 0
+
 - name: "Verify: tailscale"
   hosts: homeserver
   gather_facts: false
@@ -211,11 +223,13 @@
       register: check_tailnet_routes_incus_subnet
 
     - name: "tailscale: read ufw rules"
+      tags: [firewall]
       ansible.builtin.command: ufw status verbose
       register: ts_ufw
       changed_when: false
 
     - name: "tailscale: ufw allows SSH and the Incus API from Tailscale"
+      tags: [firewall]
       vars:
         wanted: "{{ tailscale_ufw_ports | map('regex_replace', '$', '/tcp') | list }}"
         present: >-
@@ -223,12 +237,13 @@
              | select('search', ' on ' ~ (tailscale_interface | regex_escape) ~ '\s+ALLOW IN\s+Anywhere')
              | map('split') | map('first') | unique | list }}
       ansible.builtin.assert:
-        that: wanted | difference(present) | length == 0
-        fail_msg: "Missing ufw rules on {{ tailscale_interface }}: {{ wanted | difference(present) }}"
+        that: (wanted | sort) == (present | sort)
+        fail_msg: "ufw ports open on {{ tailscale_interface }}: {{ present }}, want {{ wanted }}"
         quiet: true
       register: check_ufw_allows_tailscale
 
     - name: "tailscale: ufw routes Tailscale traffic to the Incus bridge"
+      tags: [firewall]
       ansible.builtin.assert:
         that: >-
           ts_ufw.stdout_lines
@@ -435,6 +450,7 @@
 
     # Allowed: from the home network, or on the Tailscale interface (#5).
     - name: "incus: port 8443 is allowed only from the home network and Tailscale"
+      tags: [firewall]
       vars:
         rules_8443: >-
           {{ check_ufw_incus_lan_only.stdout_lines | select('match', '^8443[/ ]') | list }}
