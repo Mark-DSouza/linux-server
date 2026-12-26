@@ -8,3 +8,6 @@ vault_pass
 .DS_Store
 .vscode/
 __pycache__/
+
+# Claude Code agent worktrees
+.claude/worktrees/
