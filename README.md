@@ -106,6 +106,7 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 - ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
 - ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT).
 - ufw: traffic routed in from `tailscale0` to `incusbr0` is allowed (the Tailscale subnet route, see [Reaching instances](#reaching-instances-from-wsl)); nothing is routed in from the LAN.
+- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in is kept (the run says so): re-run over a connection the declared rules allow. Rules without such a comment are not touched, but `verify.yml` flags them.
 - Garage S3 (`10.77.0.10:3900`): no host port; reachable on `incusbr0` and through the Tailscale subnet route only (see [Garage](#garage-s3)).
 
 ## Tailscale
@@ -231,7 +232,9 @@ echo "GK$(openssl rand -hex 12)"; openssl rand -hex 32
 ansible-vault edit inventory/group_vars/all/vault.yml   # vault_garage_<name>_key_id / _secret_key
 ```
 
-then add an entry (`name`, `id`, `secret`, `buckets`) to `garage_keys` and run `--tags garage`. Changing a secret in Vault replaces the key in Garage on the next run.
+then add an entry (`name`, `id`, `secret`, `buckets`) to `garage_keys` and run `--tags garage`.
+
+**Rotate a key:** generate a **new** ID and secret as above, replace both in Vault, and run `--tags garage`: the new key is imported and given the entry's permissions, then the old key (same `name`, old ID) is deleted. Garage can't change a key's secret, and it never accepts a deleted key ID again, so changing only the secret stops the run with an error and changes nothing. A key whose name isn't in `garage_keys` is left alone.
 
 ### The AWS CLI in WSL
 
