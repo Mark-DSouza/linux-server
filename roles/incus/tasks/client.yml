@@ -1,0 +1,72 @@
+# Runs on the WSL control node as the current user (no sudo). The client
+# config and its certificate live in ~/.config/incus, not in the repo.
+
+- name: Check the WSL incus client version
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ incus_client_bin }} --version"
+  register: incus_client_installed
+  changed_when: false
+  failed_when: false
+
+- name: Build the WSL incus client {{ incus_client_version }} with Go
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: >-
+    go install github.com/lxc/incus/v6/cmd/incus@v{{ incus_client_version }}
+  environment:
+    CGO_ENABLED: "0"
+    GOBIN: "{{ incus_client_bin | dirname }}"
+  when: incus_client_installed.stdout | default('') != incus_client_version
+  changed_when: true
+  timeout: 1800
+
+- name: Check whether the server trusts the WSL client
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ incus_client_bin }} query {{ incus_remote }}:/1.0"
+  register: incus_client_query
+  changed_when: false
+  failed_when: false
+
+- name: Connect the WSL client to the server
+  when: >-
+    incus_client_query.rc != 0 or
+    (incus_client_query.stdout | from_json).auth | default('') != 'trusted'
+  block:
+    - name: Forget a stale {{ incus_remote }} remote
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus_client_bin }} remote remove {{ incus_remote }}"
+      register: incus_remote_remove
+      changed_when: incus_remote_remove.rc == 0
+      failed_when: false
+
+    - name: Issue a trust token for the WSL client
+      ansible.builtin.command: incus config trust add {{ incus_client_trust_name }} --quiet
+      register: incus_trust_token
+      changed_when: true
+      no_log: true
+
+    - name: Add the {{ incus_remote }} remote with the token
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} remote add {{ incus_remote }}
+        https://{{ ansible_host }}:{{ incus_https_port }}
+        --token {{ incus_trust_token.stdout | trim }}
+        --accept-certificate
+      changed_when: true
+      no_log: true
+
+- name: Check the WSL client's default remote
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ incus_client_bin }} remote get-default"
+  register: incus_client_default
+  changed_when: false
+
+- name: Make {{ incus_remote }} the WSL client's default remote
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ incus_client_bin }} remote switch {{ incus_remote }}"
+  when: incus_client_default.stdout != incus_remote
+  changed_when: true

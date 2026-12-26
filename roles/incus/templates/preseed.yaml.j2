@@ -1,0 +1,27 @@
+# {{ ansible_managed | default('Managed by Ansible') }}
+# Applied with `incus admin init --preseed` when it changes.
+config:
+  core.https_address: ":{{ incus_https_port }}"
+networks:
+  - name: incusbr0
+    type: bridge
+    config:
+      ipv4.address: {{ incus_bridge_address }}
+      ipv4.nat: "true"
+      ipv6.address: none
+storage_pools:
+  - name: {{ incus_pool_name }}
+    driver: btrfs
+    config:
+      size: {{ incus_pool_size }}
+profiles:
+  - name: default
+    devices:
+      root:
+        type: disk
+        path: /
+        pool: {{ incus_pool_name }}
+      eth0:
+        type: nic
+        name: eth0
+        network: incusbr0
