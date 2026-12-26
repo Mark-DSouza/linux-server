@@ -1,0 +1,49 @@
+# The db system container. Its name, address, memory limit and data volume
+# are in inventory/group_vars/all/vars.yml (verify uses them too).
+db_image: images:ubuntu/26.04
+db_storage_pool: "{{ incus_pool_name | default('default') }}"
+# Postgres keeps its clusters under /var/lib/postgresql/<version>/<name>; the
+# whole directory is the custom volume, so a major upgrade's new cluster is
+# on it too.
+db_data_path: /var/lib/postgresql
+# Fixed uid/gid for the postgres account, created before the package so a
+# rebuilt container owns the data on the volume. Free in the Ubuntu image.
+db_postgres_uid: 450
+db_postgres_gid: 450
+
+# Small-RAM tuning for a ~512 MiB container on a hard drive. Keys are written
+# to conf.d/10-homeserver.conf; later tickets add their own conf.d files.
+db_settings:
+  listen_addresses: "'*'"          # the container's eth0 and lo; pg_hba decides who
+  port: "{{ db_port }}"
+  max_connections: 30
+  shared_buffers: 128MB
+  effective_cache_size: 256MB
+  work_mem: 4MB
+  maintenance_work_mem: 32MB
+  autovacuum_work_mem: 16MB
+  autovacuum_max_workers: 2
+  huge_pages: "off"
+  max_worker_processes: 4
+  max_parallel_workers: 2
+  max_parallel_workers_per_gather: 1
+  max_parallel_maintenance_workers: 1
+  wal_buffers: 4MB
+  min_wal_size: 80MB
+  max_wal_size: 512MB
+  checkpoint_completion_target: 0.9
+  random_page_cost: 4              # spinning disk
+  effective_io_concurrency: 2
+  password_encryption: scram-sha-256
+
+# Networks allowed to connect over TCP (scram-sha-256). Connections from WSL
+# arrive through the Tailscale subnet router, which SNATs them to the host's
+# incusbr0 address, so the bridge subnet covers them.
+db_hba_networks:
+  - "{{ incus_bridge_subnet }}"
+
+# Portable psql for WSL (no sudo): Ubuntu's client packages for the control
+# node's release, unpacked under ~/.local/opt, with a wrapper in ~/.local/bin.
+db_client_version: 16
+db_client_root: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/opt/postgresql-client"
+db_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/psql"

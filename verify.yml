@@ -533,6 +533,62 @@
           changed_when: false
           when: verify_instance is defined
 
+- name: "Verify: database"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [database]
+  vars:
+    db: "{{ incus_remote }}:{{ db_instance }}"
+    db_info: "{{ db_instance_query.stdout | default('{}', true) | from_json }}"
+    db_data_disks: >-
+      {{ db_info.expanded_devices | default({}) | dict2items | map(attribute='value')
+         | selectattr('type', 'equalto', 'disk')
+         | selectattr('source', 'defined') | selectattr('source', 'equalto', db_data_volume)
+         | list }}
+  tasks:
+    - name: "database: read the {{ db_instance }} instance from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus_client_bin }} query {{ incus_remote }}:/1.0/instances/{{ db_instance }}"
+      register: db_instance_query
+      changed_when: false
+      failed_when: false
+
+    - name: "database: {{ db_instance }} is a running system container that starts on boot, with a memory limit"
+      ansible.builtin.assert:
+        that:
+          - db_instance_query.rc == 0
+          - db_info.type == 'container'
+          - db_info.status == 'Running'
+          - db_info.expanded_config['boot.autostart'] | default('') == 'true'
+          - db_info.expanded_config['limits.memory'] | default('') == db_memory_limit
+        fail_msg: >-
+          {{ db_instance }}: rc={{ db_instance_query.rc }} type={{ db_info.type | default('none') }}
+          status={{ db_info.status | default('none') }}
+          autostart={{ db_info.expanded_config['boot.autostart'] | default('unset') }}
+          memory={{ db_info.expanded_config['limits.memory'] | default('unset') }}
+        quiet: true
+      register: check_db_container
+
+    - name: "database: {{ db_instance }} has the fixed address {{ db_address }}"
+      ansible.builtin.assert:
+        that: db_info.expanded_devices.eth0['ipv4.address'] | default('') == db_address
+        fail_msg: "eth0 ipv4.address is {{ db_info.expanded_devices.eth0['ipv4.address'] | default('unset') }}"
+        quiet: true
+      register: check_db_fixed_address
+
+    - name: "database: Postgres data is on the custom volume {{ db_data_volume }}"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} -- sh -c
+        'findmnt -no TARGET -T "$(su postgres -c "psql -XAtc \"show data_directory\"")"'
+      register: check_db_data_on_volume
+      changed_when: false
+      failed_when: >-
+        check_db_data_on_volume.rc != 0 or
+        db_data_disks | length != 1 or
+        check_db_data_on_volume.stdout != db_data_disks[0].path
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

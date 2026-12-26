@@ -8,4 +8,18 @@
     - { role: base, tags: [base] }
     - { role: tailscale, tags: [tailscale] }
     - { role: incus, tags: [incus] }
-    # Later layers, in order: garage, database
+    # Later layers, in order: garage
+    # The db container (and psql in WSL); Postgres inside it is the next play.
+    - { role: database, tags: [database] }
+
+# PostgreSQL inside the db container, reached with the WSL incus client
+# (inventory group incus_instances).
+- name: Configure PostgreSQL in the db container
+  hosts: db
+  gather_facts: false
+  tags: [database]
+  tasks:
+    - name: PostgreSQL
+      ansible.builtin.import_role:
+        name: database
+        tasks_from: postgres.yml

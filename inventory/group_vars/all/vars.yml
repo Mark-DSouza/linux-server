@@ -39,3 +39,13 @@ incus_bridge_subnet: 10.77.0.0/24
 # trusted client certificate, stays in ~/.config/incus, outside the repo.
 incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
 incus_remote: homeserver
+
+# PostgreSQL in the db system container (roles/database). The fixed address
+# is on incusbr0, so WSL reaches it through the Tailscale subnet route.
+db_instance: db
+db_address: 10.77.0.20
+db_memory_limit: 512MiB
+db_port: 5432
+# Custom Incus storage volume holding the data, so the container can be
+# rebuilt without losing it.
+db_data_volume: db-data
