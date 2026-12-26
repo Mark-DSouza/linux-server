@@ -20,6 +20,9 @@
       - --hostname={{ tailscale_hostname }}
       # Keep the server's own DNS settings; it doesn't need MagicDNS.
       - --accept-dns=false
+      # tailscale up refuses to run unless it names every non-default
+      # setting, and routes.yml sets this one.
+      - --advertise-routes={{ tailscale_advertise_routes | join(',') }}
       - --timeout=120s
   no_log: true
   when: tailscale_status.BackendState != 'Running'
