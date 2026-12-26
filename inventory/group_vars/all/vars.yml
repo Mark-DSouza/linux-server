@@ -8,3 +8,14 @@ admin_user: mark
 
 # Home network allowed to reach SSH (Tailscale is added by the tailscale role).
 lan_subnet: 192.168.0.0/24
+
+# Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
+# Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
+# and the k3s defaults (10.42.0.0/16, 10.43.0.0/16).
+incus_bridge_address: 10.77.0.1/24
+incus_bridge_subnet: 10.77.0.0/24
+
+# The incus client in WSL (user-level, no sudo). Its config, including the
+# trusted client certificate, stays in ~/.config/incus, outside the repo.
+incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
+incus_remote: homeserver
