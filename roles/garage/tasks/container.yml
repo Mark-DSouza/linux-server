@@ -82,14 +82,3 @@
   retries: 30
   delay: 3
   changed_when: false
-
-# Tasks inside the container are delegated to this host.
-- name: Reach the container through the WSL incus client
-  ansible.builtin.add_host:
-    name: "{{ garage_instance }}"
-    ansible_connection: community.general.incus
-    ansible_incus_remote: "{{ incus_remote }}"
-    ansible_incus_host: "{{ garage_instance }}"
-    ansible_user: root
-    ansible_python_interpreter: /usr/bin/python3
-  changed_when: false

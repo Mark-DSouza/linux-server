@@ -8,6 +8,7 @@ networks:
     config:
       ipv4.address: {{ incus_bridge_address }}
       ipv4.nat: "true"
+      ipv4.dhcp.ranges: {{ incus_bridge_dhcp_ranges }}
       ipv6.address: none
 storage_pools:
   - name: {{ incus_pool_name }}

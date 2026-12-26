@@ -14,7 +14,8 @@ See [docs/PLAN.md](docs/PLAN.md) for the agreed design and order of work, and [d
 
 ```
 ansible.cfg                     inventory, roles path, Vault password file
-inventory/hosts.yml             the one host, by its Tailscale MagicDNS name (LAN fallback inside)
+inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fallback inside),
+                                and service containers (db), reached through the WSL incus client
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
@@ -148,7 +149,7 @@ Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group
 The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
 
 - storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
-- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet.
+- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet. DHCP hands out `.100`–`.254` only (`incus_bridge_dhcp_ranges`), so fixed instance addresses go below `.100`: `garage` is `.10`, `db` is `.20`.
 - API on port 8443 on every address; ufw decides who can reach it.
 
 ### The `incus` client in WSL
@@ -255,3 +256,57 @@ ansible-playbook site.yml --tags garage
 ```
 
 The role recreates/reinstalls everything in the container; the objects on `garage-data` are still there. Garage itself is managed inside the container with `incus exec garage -- garage status` (or `bucket list`, `key list`).
+
+## PostgreSQL (RDS)
+
+The `database` role (`--tags database`) runs PostgreSQL in its own system container `db`:
+
+- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
+- **Data:** the custom storage volume `db-data` (pool `default`) is mounted at `/var/lib/postgresql`, so it holds the cluster (`18/main`). The `postgres` account has the fixed uid/gid 450, so a new container owns the files on it.
+- **PostgreSQL:** Ubuntu 26.04's package (PostgreSQL 18). Small-RAM settings (`shared_buffers=128MB`, `work_mem=4MB`, `max_connections=30`, …) are `db_settings` in `roles/database/defaults/main.yml`, written to `conf.d/10-homeserver.conf`; other tickets add their own `conf.d` files.
+- **Access:** listens on the container's addresses; `pg_hba.conf` allows TCP logins only from `10.77.0.0/24` (`db_hba_networks`), with `scram-sha-256`, plus loopback and peer logins inside the container. Connections from WSL come through the Tailscale subnet router, which SNATs them, so Postgres sees them from the host's bridge address `10.77.0.1` (`inet_client_addr()`), not a `100.x` Tailscale address; the bridge rule covers them. Nothing on the LAN can reach it (ufw routes only `tailscale0` → `incusbr0`).
+
+The second play in `site.yml` configures Postgres *inside* the container. Ansible reaches it with the `community.general.incus` connection through the WSL `incus` client's `homeserver` remote (inventory group `incus_instances`), so the incus role must have set that up first.
+
+### Connecting from WSL
+
+The role puts a portable `psql` in WSL, no sudo: Ubuntu 24.04's `postgresql-client-16` and `libpq5` packages, fetched with `apt-get download` and unpacked under `~/.local/opt/postgresql-client`, with a wrapper at `~/.local/bin/psql`. (A psql 16 client works with the 18 server.) Any other client works too.
+
+```bash
+psql "host=10.77.0.20 dbname=app user=app"          # asks for the password
+ansible-vault view inventory/group_vars/all/vault.yml | grep vault_db_password_app
+```
+
+App connection string: `postgresql://app:<password>@10.77.0.20:5432/app`.
+
+For admin work, become `postgres` inside the container: `incus exec db -- runuser -u postgres -- psql`.
+
+### Adding a database
+
+1. Add a password to Vault: `ansible-vault edit inventory/group_vars/all/vault.yml`, e.g. `vault_db_password_shop: <long random string>` (`openssl rand -hex 24`).
+2. Add the role and database in `inventory/group_vars/all/vars.yml`:
+
+   ```yaml
+   db_roles:
+     - name: shop
+       password: "{{ vault_db_password_shop }}"
+   db_databases:
+     - name: shop
+       owner: shop
+   ```
+3. `ansible-playbook site.yml --tags database`.
+
+Changing a password in Vault and re-applying updates it. Removing an entry does **not** drop the role or database: drop it by hand (`incus exec db -- runuser -u postgres -- dropdb shop`, then `dropuser shop`).
+
+### Rebuilding the container
+
+The data survives deleting the container:
+
+```bash
+incus delete --force db
+ansible-playbook site.yml --tags database
+```
+
+The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data.
+
+`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
