@@ -240,6 +240,133 @@
       failed_when: >-
         check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
 
+- name: "Verify: incus"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  vars:
+    incus: "{{ incus_client_bin }}"
+    # Small Ubuntu system container; never a VM here (RAM is tight).
+    verify_image: images:ubuntu/24.04
+  tasks:
+    - name: "incus: storage pool is a btrfs loop file of 300GiB"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        incus query /1.0/storage-pools/default
+        | python3 -c 'import json,sys; p=json.load(sys.stdin);
+        print(p["driver"], p["config"].get("size"), p["config"].get("source"))';
+        stat -c '%s %b %B' /var/lib/incus/disks/default.img
+      args:
+        executable: /bin/bash
+      register: check_incus_pool_btrfs_loop
+      changed_when: false
+      failed_when: >-
+        check_incus_pool_btrfs_loop.rc != 0 or
+        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs 300GiB /var/lib/incus/disks/default.img' or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != 300 * 1024 ** 3 or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[1] | int) * (check_incus_pool_btrfs_loop.stdout_lines[1].split()[2] | int)
+          >= 300 * 1024 ** 3
+
+    - name: "incus: incusbr0 is a NAT bridge on the fixed subnet"
+      ansible.builtin.command: incus query /1.0/networks/incusbr0
+      register: check_incus_bridge
+      changed_when: false
+      failed_when: >-
+        check_incus_bridge.rc != 0 or
+        (check_incus_bridge.stdout | from_json).type != 'bridge' or
+        (check_incus_bridge.stdout | from_json).config['ipv4.address'] | default('') != incus_bridge_address or
+        (check_incus_bridge.stdout | from_json).config['ipv4.nat'] | default('') != 'true'
+
+    - name: "incus: API answers on 8443 from the home network"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        curl -sk --max-time 30 https://{{ ansible_host }}:8443/1.0
+      register: check_incus_api_from_lan
+      changed_when: false
+      failed_when: >-
+        check_incus_api_from_lan.rc != 0 or
+        (check_incus_api_from_lan.stdout | from_json).metadata.api_version | default('') != '1.0'
+
+    # Allowed: from the home network, or on the Tailscale interface (#5).
+    - name: "incus: port 8443 is allowed only from the home network and Tailscale"
+      vars:
+        rules_8443: >-
+          {{ check_ufw_incus_lan_only.stdout_lines | select('match', '^8443[/ ]') | list }}
+      ansible.builtin.command: ufw status verbose
+      register: check_ufw_incus_lan_only
+      changed_when: false
+      failed_when: >-
+        rules_8443 | length == 0 or
+        rules_8443
+          | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$')
+          | reject('match', '^8443/tcp( \(v6\))? on tailscale0\s+ALLOW IN\s')
+          | list | length > 0
+
+    - name: "incus: WSL client trusts the {{ incus_remote }} remote"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus }} query {{ incus_remote }}:/1.0"
+      register: check_incus_remote_trusted
+      changed_when: false
+      failed_when: >-
+        check_incus_remote_trusted.rc != 0 or
+        (check_incus_remote_trusted.stdout | from_json).auth | default('') != 'trusted'
+
+    - name: "incus: launch, use and delete a container from WSL"
+      delegate_to: localhost
+      block:
+        - name: "incus: pick a name for the temporary container"
+          ansible.builtin.set_fact:
+            verify_instance: "verify-{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+
+        - name: "incus: launch a temporary Ubuntu container from WSL"
+          ansible.builtin.command: >-
+            {{ incus }} launch {{ verify_image }} {{ incus_remote }}:{{ verify_instance }}
+          register: check_incus_launch
+          changed_when: false
+          timeout: 900
+
+        - name: "incus: the container runs a command"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} -- cat /etc/os-release
+          when: check_incus_launch is succeeded
+          register: check_incus_exec
+          changed_when: false
+          failed_when: check_incus_exec.rc != 0 or 'ID=ubuntu' not in check_incus_exec.stdout_lines
+
+        - name: "incus: the container gets an address on the bridge subnet (DHCP)"
+          ansible.builtin.command: >-
+            {{ incus }} list {{ incus_remote }}:{{ verify_instance }} -c 4 -f csv
+          when: check_incus_launch is succeeded
+          register: check_incus_dhcp
+          changed_when: false
+          vars:
+            # The bridge is a /24, so its first three octets identify it.
+            bridge_prefix: "{{ incus_bridge_subnet | regex_replace('\\.0/24$', '.') }}"
+          until: check_incus_dhcp.stdout is match(bridge_prefix | regex_escape)
+          retries: 30
+          delay: 2
+          failed_when: >-
+            check_incus_dhcp.rc != 0 or
+            check_incus_dhcp.stdout is not match(bridge_prefix | regex_escape)
+
+        - name: "incus: the container resolves names and reaches the internet (DNS, NAT)"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            bash -c 'getent hosts archive.ubuntu.com && timeout 15 bash -c "</dev/tcp/archive.ubuntu.com/80"'
+          when: check_incus_launch is succeeded
+          register: check_incus_egress
+          changed_when: false
+          until: check_incus_egress.rc == 0
+          retries: 5
+          delay: 3
+      always:
+        - name: "incus: delete the temporary container"
+          ansible.builtin.command: >-
+            {{ incus }} delete --force {{ incus_remote }}:{{ verify_instance }}
+          register: check_incus_delete
+          changed_when: false
+          when: verify_instance is defined
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver

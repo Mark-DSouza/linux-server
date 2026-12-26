@@ -6,4 +6,6 @@
   hosts: homeserver
   roles:
     - { role: base, tags: [base] }
-    # Later layers, in order: tailscale, incus, garage, database
+    # tailscale (#5) goes here, before incus
+    - { role: incus, tags: [incus] }
+    # Later layers, in order: garage, database
