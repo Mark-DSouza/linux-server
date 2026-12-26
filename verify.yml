@@ -861,6 +861,227 @@
         check_db_hba_scram_from_allowed_networks.stdout_lines | map('split')
           | map(attribute=1) | reject('equalto', 'scram-sha-256') | list | length > 0
 
+- name: "Verify: pgbackrest"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [database, pgbackrest]
+  vars:
+    incus: "{{ incus_client_bin }}"
+    db: "{{ incus_remote }}:{{ db_instance }}"
+    aws: "{{ garage_aws_cli }} --profile {{ garage_aws_profile }}"
+    # Run a shell snippet in db as postgres.
+    as_postgres: "{{ incus }} exec {{ db }} -- runuser -u postgres -- bash -euo pipefail -c"
+    pgbr: pgbackrest --stanza={{ pgbackrest_stanza }} --log-level-console=warn
+    # The scratch cluster for the restore: its own directory, port and socket
+    # (no TCP), so it can't be confused with the live cluster.
+    scratch_dir: "{{ db_data_path | default('/var/lib/postgresql') }}/verify-restore"
+    scratch_port: 5499
+  tasks:
+    - name: "pgbackrest: WAL archiving is on and pgBackRest's check passes"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ incus }}"
+          - exec
+          - "{{ db }}"
+          - --
+          - runuser
+          - -u
+          - postgres
+          - --
+          - bash
+          - -euo
+          - pipefail
+          - -c
+          - >-
+            psql -XAtc 'show archive_mode';
+            {{ pgbr }} check && echo check-ok
+      register: check_pgbackrest_archiving_healthy
+      changed_when: false
+      failed_when: >-
+        check_pgbackrest_archiving_healthy.rc != 0 or
+        check_pgbackrest_archiving_healthy.stdout_lines != ['on', 'check-ok']
+
+    - name: "pgbackrest: the nightly backup timer is enabled and active"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ db }} --
+        sh -c 'systemctl is-enabled {{ pgbackrest_timer }}; systemctl is-active {{ pgbackrest_timer }}'
+      register: check_pgbackrest_timer_active
+      changed_when: false
+      failed_when: check_pgbackrest_timer_active.stdout_lines != ['enabled', 'active']
+
+    - name: "pgbackrest: the repository keeps a retention policy"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ incus }}", exec, "{{ db }}", --, runuser, -u, postgres, --,
+               pgbackrest, "--stanza={{ pgbackrest_stanza }}", help, backup, repo-retention-full]
+      register: check_pgbackrest_retention
+      changed_when: false
+      failed_when: >-
+        check_pgbackrest_retention.rc != 0 or
+        ('current: ' ~ pgbackrest_retention_full) not in check_pgbackrest_retention.stdout
+
+    # Marker rows on the live cluster, a backup, then a point-in-time restore
+    # into a scratch cluster in db (its own data directory and port) that must
+    # see the rows written before the target time and not the one after it.
+    - name: "pgbackrest: backup, point-in-time restore into a scratch cluster, clean up"
+      delegate_to: localhost
+      block:
+        - name: "pgbackrest: pick a marker token"
+          ansible.builtin.set_fact:
+            pgbr_token: "verify-{{ lookup('ansible.builtin.pipe', 'date +%s%N') }}"
+
+        - name: "pgbackrest: write a marker row and take a backup"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - >-
+                psql -XAtq -v ON_ERROR_STOP=1 -c
+                "create table if not exists verify_pgbackrest
+                 (token text, phase text, at timestamptz default clock_timestamp());
+                 insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'before-backup')";
+                {{ pgbr }} --type=incr backup >/dev/null;
+                {{ pgbr }} --output=json info | python3 -c
+                'import json,sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'
+          register: pgbr_backup
+          changed_when: false
+
+        - name: "pgbackrest: the backup is in the Garage bucket (aws s3 from WSL)"
+          ansible.builtin.command: >-
+            {{ aws }} s3 ls
+            s3://{{ pgbackrest_bucket }}{{ pgbackrest_repo_path }}/backup/{{ pgbackrest_stanza }}/{{ pgbr_backup.stdout | trim }}/
+          register: check_pgbackrest_backup_in_garage
+          changed_when: false
+          failed_when: >-
+            pgbr_backup.rc != 0 or
+            check_pgbackrest_backup_in_garage.rc != 0 or
+            'backup.manifest' not in check_pgbackrest_backup_in_garage.stdout
+
+        # The target time falls between two committed rows; check then forces
+        # a WAL switch and waits until the segment is archived.
+        - name: "pgbackrest: write a row, note the target time, write another, archive the WAL"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - >-
+                psql -XAtq -v ON_ERROR_STOP=1 -c
+                "insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'before-target')";
+                sleep 1; psql -XAtc "select to_char(clock_timestamp(), 'YYYY-MM-DD HH24:MI:SS.USOF')";
+                sleep 1; psql -XAtq -v ON_ERROR_STOP=1 -c
+                "insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'after-target')";
+                {{ pgbr }} check >/dev/null
+          register: pgbr_target
+          changed_when: false
+
+        - name: "pgbackrest: restore to the target time into {{ scratch_dir }}, start it on port {{ scratch_port }}, read the markers"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - |
+                d={{ scratch_dir }}
+                bin=/usr/lib/postgresql/$(ls /usr/lib/postgresql | sort -n | tail -1)/bin
+                rm -rf "$d"; mkdir -m 0700 "$d"
+                {{ pgbr }} --pg1-path="$d" --set={{ pgbr_backup.stdout | trim }} \
+                  --type=time --target='{{ pgbr_target.stdout | trim }}' \
+                  --target-action=promote --archive-mode=off restore >/dev/null
+                # Debian keeps the config outside the data directory: give the
+                # scratch cluster a tiny one of its own.
+                cat > "$d/postgresql.conf" <<EOF
+                port = {{ scratch_port }}
+                listen_addresses = ''
+                unix_socket_directories = '$d'
+                shared_buffers = 16MB
+                max_connections = 5
+                # Not a standby: no read-only connections during recovery, so
+                # the primary's larger max_connections etc. aren't required.
+                hot_standby = off
+                EOF
+                echo 'local all all peer' > "$d/pg_hba.conf"
+                : > "$d/pg_ident.conf"
+                "$bin/pg_ctl" -D "$d" -l "$d/verify.log" -w -t 600 start >/dev/null
+                for i in $(seq 120); do
+                  [ "$(psql -XAt -h "$d" -p {{ scratch_port }} -d postgres -c 'select pg_is_in_recovery()' 2>/dev/null)" = f ] && break
+                  sleep 2
+                done
+                psql -XAt -h "$d" -p {{ scratch_port }} -d postgres -c \
+                  "select phase from verify_pgbackrest where token = '{{ pgbr_token }}' order by at"
+          register: check_pgbackrest_point_in_time_restore
+          changed_when: false
+          failed_when: >-
+            pgbr_target.rc != 0 or
+            check_pgbackrest_point_in_time_restore.rc != 0 or
+            check_pgbackrest_point_in_time_restore.stdout_lines != ['before-backup', 'before-target']
+      always:
+        - name: "pgbackrest: stop and remove the scratch cluster, drop the live marker rows"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -uo
+              - pipefail
+              - -c
+              - |
+                d={{ scratch_dir }}
+                bin=/usr/lib/postgresql/$(ls /usr/lib/postgresql | sort -n | tail -1)/bin
+                [ -f "$d/postmaster.pid" ] && "$bin/pg_ctl" -D "$d" -m immediate -w stop
+                rm -rf "$d"
+                psql -XAtq -c "drop table if exists verify_pgbackrest"
+                true
+          changed_when: false
+
+    - name: "pgbackrest: the scratch cluster is gone (no directory, nothing on port {{ scratch_port }})"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ db }} -- sh -c
+        'test ! -e {{ scratch_dir }} && echo no-dir;
+        ss -Hlx | grep -q "s.PGSQL.{{ scratch_port }}" || echo no-socket;
+        pgrep -f "postgres -D {{ scratch_dir | regex_replace('(.)$', '[\\1]') }}" >/dev/null || echo no-process'
+      register: check_pgbackrest_scratch_cleaned_up
+      changed_when: false
+      failed_when: check_pgbackrest_scratch_cleaned_up.stdout_lines != ['no-dir', 'no-socket', 'no-process']
+
 # Keep this play last.
 - name: "Verify: summary"
   hosts: homeserver
