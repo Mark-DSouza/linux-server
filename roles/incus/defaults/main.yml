@@ -13,3 +13,6 @@ incus_https_port: 8443
 incus_client_version: 6.0.5
 # Name of the WSL client's certificate in the server's trust store.
 incus_client_trust_name: "wsl-{{ lookup('ansible.builtin.pipe', 'hostname') }}"
+# URL of the WSL client's remote: the inventory address (the Tailscale
+# MagicDNS name), so it works at home and away.
+incus_remote_url: "https://{{ ansible_host }}:{{ incus_https_port }}"

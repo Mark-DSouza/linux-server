@@ -21,6 +21,25 @@
   changed_when: true
   timeout: 1800
 
+# Follow the inventory address (the Tailscale name), so the remote works from
+# anywhere. Changing the URL keeps the client certificate and the trust.
+- name: Read the WSL client's remotes
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ incus_client_bin }} remote list -f json"
+  register: incus_client_remotes
+  changed_when: false
+
+- name: Point the {{ incus_remote }} remote at {{ ansible_host }}
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: >-
+    {{ incus_client_bin }} remote set-url {{ incus_remote }} {{ incus_remote_url }}
+  when:
+    - incus_remote in (incus_client_remotes.stdout | from_json)
+    - (incus_client_remotes.stdout | from_json)[incus_remote].Addr != incus_remote_url
+  changed_when: true
+
 - name: Check whether the server trusts the WSL client
   delegate_to: localhost
   run_once: true
@@ -51,7 +70,7 @@
       delegate_to: localhost
       ansible.builtin.command: >-
         {{ incus_client_bin }} remote add {{ incus_remote }}
-        https://{{ ansible_host }}:{{ incus_https_port }}
+        {{ incus_remote_url }}
         --token {{ incus_trust_token.stdout | trim }}
         --accept-certificate
       changed_when: true
