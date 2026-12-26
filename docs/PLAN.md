@@ -1,4 +1,8 @@
-# Agreed plan: `homecloud`
+# Agreed plan: `homeserver`
+
+## Changes after install (2026-12-26)
+- The server was installed with hostname `homeserver` and a full-disk LVM layout instead of the planned partitions. The plan was adjusted to match, not reinstalled (see Disk below).
+- Notes from the install handoff (pendrive restore, slow first boot, lid setting) are tracked as issues.
 
 ## Hardware: use what's there, no spending
 - Lenovo E41-15: AMD A6-7310 (4 cores, AMD-V), 3.3 GB RAM, 466 GB hard drive, UEFI.
@@ -9,9 +13,9 @@
 ## Operating system
 - Wipe the whole disk (Windows and Ubuntu 18; nothing to keep).
 - Ubuntu Server 26.04 LTS, headless, installed from USB with OpenSSH.
-- Hostname `homecloud`, user `mark`. No full-disk encryption.
-- Disk: EFI 1 GB · `/` ext4 60 GB (4 GB swap file) · rest (~405 GB) btrfs for the Incus storage pool.
-- zram first, swap file as fallback.
+- Hostname `homeserver`, user `mark`. No full-disk encryption.
+- Disk (as installed): EFI + LVM, with `/` ext4 taking about 462 GB, and the installer's ~3.3 GiB swap. The Incus storage pool is a **btrfs loop file** (sparse, up to ~300 GB) on `/`, slightly slower than a dedicated partition but no reinstall needed.
+- zram first, with the existing swap as fallback.
 - Automatic security updates (unattended-upgrades), no automatic reboot.
 
 ## Access
@@ -23,9 +27,9 @@
 - Nothing published to the internet (Cloudflare Tunnel is the later option).
 
 ## Services
-| AWS | homecloud |
+| AWS | homeserver |
 |---|---|
-| EC2 | **Incus**: system containers by default, VMs only when needed (1–2 max). `incus` CLI remote from WSL + web UI at `https://homecloud:8443`. |
+| EC2 | **Incus**: system containers by default, VMs only when needed (1–2 max). `incus` CLI remote from WSL + web UI at `https://homeserver:8443`. |
 | S3  | **Garage** in its own Incus container; S3-compatible (AWS CLI and SDKs). |
 | RDS | **PostgreSQL** (Ubuntu package) in container `db` (~512 MB limit). Nightly **pgBackRest** backups + WAL archiving to Garage (point-in-time restore). Databases and users declared in Ansible. |
 

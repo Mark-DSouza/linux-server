@@ -1,5 +1,7 @@
 # Installing Ubuntu Server 26.04 on the laptop
 
+> **Note (2026-12-26):** the actual install differed from this guide: hostname `homeserver`, guided LVM on the whole disk (`/` about 462 GB), and no SSH key imported. `docs/PLAN.md` was adjusted to match, and this guide is kept for a future reinstall.
+
 The one hands-on step (issue #2). Takes about 45 minutes, most of it waiting.
 Once it's done, everything else happens over SSH from WSL.
 

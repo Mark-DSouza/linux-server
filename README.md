@@ -1,8 +1,8 @@
-# linux-server: `homecloud`
+# linux-server: `homeserver`
 
 Turning an old Lenovo E41-15 laptop into a small self-hosted "AWS-like" home cloud running Ubuntu Server, managed over SSH from WSL with Ansible.
 
-| AWS | homecloud |
+| AWS | homeserver |
 |---|---|
 | EC2 | Incus (system containers, VMs only when needed) |
 | S3  | Garage |
