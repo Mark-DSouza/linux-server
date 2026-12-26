@@ -91,7 +91,7 @@
         'Status: active' not in check_ufw_active_default_deny.stdout or
         'deny (incoming)' not in check_ufw_active_default_deny.stdout
 
-    - name: "firewall: SSH is allowed only from the home network"
+    - name: "firewall: SSH is allowed only from the home network and Tailscale"
       vars:
         ssh_rules: >-
           {{ check_ufw_active_default_deny.stdout_lines
@@ -100,10 +100,91 @@
       ansible.builtin.assert:
         that:
           - ssh_rules | length > 0
-          - ssh_rules | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$') | list | length == 0
+          - >-
+            ssh_rules
+            | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$')
+            | reject('search', ' on ' ~ (tailscale_interface | regex_escape) ~ '\s+ALLOW IN\s+Anywhere( \(v6\))?(\s+#.*)?$')
+            | list | length == 0
         fail_msg: "Unexpected SSH rules: {{ ssh_rules }}"
         quiet: true
-      register: check_ufw_ssh_lan_only
+      register: check_ufw_ssh_lan_and_tailscale_only
+
+- name: "Verify: tailscale"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  vars:
+    ssh_opts: >-
+      -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+    # The node as the server itself sees it (empty if tailscale isn't there).
+    ts_self: "{{ (ts_status.stdout | default('{}', true) | from_json).Self | default({}) }}"
+    ts_ipv4: "{{ ts_self.TailscaleIPs | default([]) | select('match', '^100\\.') | first | default('') }}"
+  tasks:
+    - name: "tailscale: read the node status on the server"
+      ansible.builtin.command: tailscale status --json
+      register: ts_status
+      changed_when: false
+      failed_when: false
+
+    - name: "tailscale: node is logged in and running as {{ tailscale_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - ts_status.rc == 0
+          - (ts_status.stdout | from_json).BackendState == 'Running'
+          - ts_self.HostName == tailscale_hostname
+          - ts_ipv4 | length > 0
+        fail_msg: >-
+          tailscale status rc={{ ts_status.rc }},
+          state={{ (ts_status.stdout | default('{}', true) | from_json).BackendState | default('none') }},
+          hostname={{ ts_self.HostName | default('none') }}
+        quiet: true
+      register: check_tailscale_node_up
+
+    - name: "tailscale: the tailnet (from WSL/Windows) sees {{ tailscale_hostname }} online"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ tailscale_local_cli }}", status, --json]
+      register: check_tailnet_sees_homeserver
+      changed_when: false
+      failed_when: >-
+        check_tailnet_sees_homeserver.rc != 0 or
+        (check_tailnet_sees_homeserver.stdout | from_json).Peer | default({}) | dict2items
+        | map(attribute='value')
+        | selectattr('HostName', 'equalto', tailscale_hostname)
+        | selectattr('Online')
+        | list | length == 0
+
+    - name: "tailscale: root can SSH to the node's Tailscale address from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        root@{{ ts_ipv4 | default('tailscale-ip-unknown', true) }}
+        'echo "$SSH_CONNECTION"'
+      register: check_ssh_over_tailscale
+      changed_when: false
+      # The server end of the connection must be its Tailscale address.
+      failed_when: >-
+        check_ssh_over_tailscale.rc != 0 or
+        (check_ssh_over_tailscale.stdout.split() | default(['', '', ''], true))[2] | default('') != ts_ipv4
+
+    - name: "tailscale: read ufw rules"
+      ansible.builtin.command: ufw status verbose
+      register: ts_ufw
+      changed_when: false
+
+    - name: "tailscale: ufw allows SSH and the Incus API from Tailscale"
+      vars:
+        wanted: "{{ tailscale_ufw_ports | map('regex_replace', '$', '/tcp') | list }}"
+        present: >-
+          {{ ts_ufw.stdout_lines
+             | select('search', ' on ' ~ (tailscale_interface | regex_escape) ~ '\s+ALLOW IN\s+Anywhere')
+             | map('split') | map('first') | unique | list }}
+      ansible.builtin.assert:
+        that: wanted | difference(present) | length == 0
+        fail_msg: "Missing ufw rules on {{ tailscale_interface }}: {{ wanted | difference(present) }}"
+        quiet: true
+      register: check_ufw_allows_tailscale
 
 # Keep this play last.
 - name: "Verify: summary"

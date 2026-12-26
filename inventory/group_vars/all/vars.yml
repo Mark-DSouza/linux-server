@@ -8,3 +8,12 @@ admin_user: mark
 
 # Home network allowed to reach SSH (Tailscale is added by the tailscale role).
 lan_subnet: 192.168.0.0/24
+
+# Tailscale (roles/tailscale). The auth key is vault_tailscale_authkey in vault.yml.
+tailscale_hostname: homeserver
+tailscale_interface: tailscale0
+# TCP ports allowed in from the tailnet: SSH and the Incus API/UI.
+tailscale_ufw_ports: ["22", "8443"]
+# Tailscale CLI on the control node, used by verify to see the tailnet from
+# WSL. WSL routes through the Windows client, so this is tailscale.exe.
+tailscale_local_cli: "/mnt/c/Program Files/Tailscale/tailscale.exe"
