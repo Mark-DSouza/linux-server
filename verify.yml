@@ -7,6 +7,7 @@
 - name: "Verify: access"
   hosts: homeserver
   gather_facts: false
+  tags: [base, ssh]
   # Run every check even if one fails; the summary play reports them all.
   ignore_errors: true
   vars:
@@ -81,6 +82,7 @@
 - name: "Verify: firewall"
   hosts: homeserver
   gather_facts: false
+  tags: [base, firewall]
   ignore_errors: true
   tasks:
     - name: "firewall: ufw is active and denies incoming by default"
@@ -112,6 +114,7 @@
 - name: "Verify: tailscale"
   hosts: homeserver
   gather_facts: false
+  tags: [tailscale]
   ignore_errors: true
   vars:
     ssh_opts: >-
@@ -238,6 +241,7 @@
 - name: "Verify: host"
   hosts: homeserver
   gather_facts: false
+  tags: [base]
   ignore_errors: true
   tasks:
     - name: "host: unattended security upgrades are on, automatic restart is off"
@@ -373,6 +377,7 @@
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false
+  tags: [incus]
   ignore_errors: true
   vars:
     incus: "{{ incus_client_bin }}"
@@ -545,6 +550,7 @@
 - name: "Verify: garage"
   hosts: homeserver
   gather_facts: false
+  tags: [garage]
   ignore_errors: true
   vars:
     incus: "{{ incus_client_bin }}"
@@ -1082,10 +1088,12 @@
       changed_when: false
       failed_when: check_pgbackrest_scratch_cleaned_up.stdout_lines != ['no-dir', 'no-socket', 'no-process']
 
-# Keep this play last.
+# Keep this play last. Tagged always, so it also runs (and fails on any failed
+# check) with --tags.
 - name: "Verify: summary"
   hosts: homeserver
   gather_facts: false
+  tags: [always]
   tasks:
     - name: "summary: every check passed"
       vars:
