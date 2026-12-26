@@ -19,7 +19,7 @@ inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fa
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
-site.yml                        applies the roles in order (base → tailscale → incus → garage → database)
+site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
 ```
@@ -310,3 +310,75 @@ ansible-playbook site.yml --tags database
 The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data.
 
 `verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
+
+## Backups and restore (pgBackRest)
+
+The `pgbackrest` role (`--tags pgbackrest`, also part of `--tags database`) runs inside `db`, after the database role:
+
+- **pgBackRest** from Ubuntu 26.04's archive (2.58). Config: `/etc/pgbackrest/pgbackrest.conf` (mode 0640, `postgres`; it holds the S3 secret), stanza **`main`**.
+- **Repository:** `s3://pgbackrest/db/` in Garage: `repo1-type=s3`, endpoint `http://10.77.0.10` on port 3900 (`garage_s3_endpoint`; pgBackRest 2.58+ speaks plain HTTP when the endpoint starts with `http://`), region `garage`, path-style URIs, the `pgbackrest` key from Vault. zstd compression, one process.
+- **WAL archiving:** `conf.d/20-pgbackrest.conf` sets `archive_mode = on`, `archive_command = 'pgbackrest --stanza=main archive-push %p'` and `archive_timeout = 15min` (so a restore loses at most ~15 minutes of work if Garage was the only copy; an idle server doesn't switch segments). If Garage is unreachable, WAL waits in `pg_wal`; past 4 GiB (`archive-push-queue-max`) pgBackRest drops it rather than fill the shared disk, and point-in-time restore has a gap until the next full backup.
+- **Schedule:** `pgbackrest-backup.timer` in `db`, nightly at 02:30 UTC (the container's clock): a **full** backup on Sundays, a **differential** the other nights (`/usr/local/bin/pgbackrest-backup`). `Persistent=true` catches up after the server was off. The first run of the role takes a full backup straight away.
+- **Retention** (`vars.yml`): `pgbackrest_retention_full: 2` full backups, `pgbackrest_retention_diff: 6` differentials. WAL is kept back to the oldest full, so point-in-time restore reaches back one to two weeks. pgBackRest expires older backups and WAL after each backup.
+- **Changing archive settings** needs a Postgres restart. The role's handler first parses the whole config with `postgres -C` (a bad value fails the run with the cluster still up), then restarts and waits for `pg_isready`. It also restarts if Postgres is found running without `archive_mode` (for example after an earlier run failed before its handler ran).
+- **Rebuilding `db`** works as before: the cluster on `db-data` is adopted, the role reinstalls pgBackRest, rewrites the configs, restarts Postgres with archiving on, and finds the stanza already in Garage (same cluster, same system id).
+
+Day to day (in `db` as `postgres`):
+
+```bash
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main info            # backups, WAL range
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main check           # archiving healthy?
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --type=full backup   # ad hoc backup
+incus exec db -- systemctl list-timers pgbackrest-backup.timer                   # next run
+incus exec db -- journalctl -u pgbackrest-backup.service                         # last runs
+aws --profile homeserver s3 ls --recursive s3://pgbackrest/db/backup/main/ | tail   # from WSL (read-only key)
+```
+
+### Full restore (replace the live cluster)
+
+Restores the latest backup and replays all archived WAL, so you end up at the last archived transaction. This **overwrites** the live cluster.
+
+```bash
+incus exec db -- systemctl stop postgresql@18-main
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --delta restore
+incus exec db -- systemctl start postgresql@18-main
+incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
+```
+
+`--delta` reuses the files that are already right instead of emptying the data directory first. If the data volume itself is gone, recreate it with `ansible-playbook site.yml --tags database`, stop Postgres, empty `/var/lib/postgresql/18/main` and restore without `--delta`. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+
+### Point-in-time restore
+
+The same, with a target. Recovery replays WAL up to the given time and then promotes the cluster (it starts a new timeline; later WAL from the old one is ignored):
+
+```bash
+incus exec db -- systemctl stop postgresql@18-main
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --delta \
+  --type=time --target='2026-12-26 14:30:00+00' --target-action=promote restore
+incus exec db -- systemctl start postgresql@18-main
+```
+
+pgBackRest picks the newest backup taken before the target. Other targets: `--type=xid --target=<xid>`, `--type=lsn --target=<lsn>`, `--type=immediate` (just the end of the backup). After a point-in-time restore, take a full backup (`--type=full backup`) so the new timeline has a fresh starting point.
+
+### Restore into a scratch cluster (live cluster untouched)
+
+To look at old data, or to test a backup, restore into a second data directory in `db` and run it on another port with a tiny config, as `verify` does:
+
+```bash
+incus exec db -- runuser -u postgres -- bash -euc '
+d=/var/lib/postgresql/scratch; rm -rf $d; mkdir -m 0700 $d
+pgbackrest --stanza=main --pg1-path=$d --archive-mode=off \
+  --type=time --target="2026-12-26 14:30:00+00" --target-action=promote restore
+printf "%s\n" "port = 5499" "listen_addresses = '"''"'" "unix_socket_directories = '"'"'$d'"'"'" \
+  "shared_buffers = 16MB" "max_connections = 5" "hot_standby = off" > $d/postgresql.conf
+echo "local all all peer" > $d/pg_hba.conf; : > $d/pg_ident.conf
+/usr/lib/postgresql/18/bin/pg_ctl -D $d -l $d/scratch.log -w start'
+incus exec db -- runuser -u postgres -- psql -h /var/lib/postgresql/scratch -p 5499 app
+# afterwards, always:
+incus exec db -- runuser -u postgres -- bash -c 'd=/var/lib/postgresql/scratch
+/usr/lib/postgresql/18/bin/pg_ctl -D $d -m fast stop; rm -rf $d'
+```
+
+`--archive-mode=off` keeps the scratch cluster from archiving into the repository; it listens on a Unix socket only. The container's 512 MiB limit leaves room for one such cluster next to the live one, not more.
+
+`verify` writes marker rows to the live cluster, takes an incremental backup, checks from WSL that the backup is in the `pgbackrest` bucket, writes a row before and after a noted time, restores to that time into a scratch cluster in `db` (`/var/lib/postgresql/verify-restore`, port 5499), checks it has exactly the rows from before the target, and then stops and removes it (in an `always`, so also on failure) and drops the marker table. It also checks that `pgbackrest check` passes with `archive_mode` on, that the timer is enabled and active, and the configured retention.
