@@ -1,0 +1,34 @@
+# Garage release: the official static musl binary, pinned. Garage publishes
+# no checksum file; this sha256 matched both the release download and the
+# binary in the official Docker image dxflrs/garage:v2.6.0 (amd64).
+garage_version: v2.6.0
+garage_sha256: c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7
+garage_url: "https://garagehq.deuxfleurs.fr/_releases/{{ garage_version }}/x86_64-unknown-linux-musl/garage"
+
+# The container (system container, never a VM).
+garage_image: images:ubuntu/26.04
+garage_memory: 256MiB
+# security.nesting: Ubuntu 26.04's systemd needs it to start its own
+# sandboxed services (networkd, resolved, journald) in a container.
+garage_instance_config:
+  limits.memory: "{{ garage_memory }}"
+  boot.autostart: "true"
+  security.nesting: "true"
+
+# Data and metadata live on this custom volume, mounted at /var/lib/garage,
+# so rebuilding or recreating the container keeps the objects.
+garage_pool: "{{ incus_pool_name }}"
+garage_volume: garage-data
+
+# Fixed IDs, so files on the volume keep their owner across rebuilds.
+garage_uid: 3900
+garage_gid: 3900
+
+# RPC and admin API listen on loopback inside the container only; the S3 API
+# listens on the container's bridge address.
+garage_rpc_port: 3901
+garage_admin_port: 3903
+garage_admin_url: "http://127.0.0.1:{{ garage_admin_port }}"
+
+# RAM is tight: Garage's default write buffer is 256MiB, the whole limit.
+garage_block_ram_buffer_max: 32MiB

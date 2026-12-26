@@ -190,5 +190,67 @@ The laptop has 3.0 GiB RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
 - **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
-- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB, `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
+- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB (limit; it uses well under that), `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
 - `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.
+
+## Garage (S3)
+
+The `garage` role runs [Garage](https://garagehq.deuxfleurs.fr/) in its own system container, `garage`:
+
+- container from `images:ubuntu/26.04`, `limits.memory=256MiB`, `boot.autostart=true`, `security.nesting=true` (26.04's systemd needs it inside a container), fixed address **`10.77.0.10`** (`garage_ipv4` in `inventory/group_vars/all/vars.yml`).
+- Garage **v2.6.0**, the official static binary, pinned by sha256 in `roles/garage/defaults/main.yml` (Garage publishes no checksum file; the pinned sum matches both the release download and the binary in the official `dxflrs/garage:v2.6.0` image). It runs as the `garage` systemd service, `garage server --single-node`, so the one-node layout is created on first start.
+- metadata (sqlite) and data on the custom volume **`garage-data`**, mounted at `/var/lib/garage`. Deleting or rebuilding the container keeps the objects, the node identity and the layout.
+- S3 API on port **3900** of the container; RPC (3901) and the admin API (3903) listen on the container's loopback only. The rpc secret, admin token and S3 keys are in Vault.
+
+Endpoint: `http://10.77.0.10:3900`, region `garage` (path-style). Nothing is opened on the host itself: S3 is reachable from the Incus network (the bridge), and from the tailnet through the Tailscale subnet route (ufw routes `tailscale0` → `incusbr0`), which is how WSL gets there, at home and away. The LAN has no route to `10.77.0.0/24`, so LAN devices use Tailscale too.
+
+### Buckets and keys
+
+| Bucket | `wsl` key (AWS CLI profile `homeserver`) | `pgbackrest` key |
+|---|---|---|
+| `general` | read, write, owner | – |
+| `pgbackrest` | read | read, write, owner |
+
+Keys are imported into Garage with fixed IDs and secrets from Vault, so they're the same after a rebuild:
+
+| Key | Vault variables |
+|---|---|
+| `wsl` | `vault_garage_wsl_key_id`, `vault_garage_wsl_secret_key` |
+| `pgbackrest` | `vault_garage_pgbackrest_key_id`, `vault_garage_pgbackrest_secret_key` |
+
+Other roles (pgBackRest, #10) use `garage_s3_endpoint`, `garage_s3_region` and the `pgbackrest` entry of `garage_keys` (`garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first` gives `.id` and `.secret`).
+
+**Add a bucket:** add its name to `garage_buckets` in `vars.yml`, give a key access to it under that key's `buckets:` in `garage_keys`, then `ansible-playbook site.yml --tags garage`. Removing a bucket from the list doesn't delete it (do that by hand, `incus exec garage -- garage bucket delete --yes <name>`), but permissions not listed in `garage_keys` are revoked.
+
+**Add a key:** generate an ID and a secret and put them in Vault:
+
+```bash
+echo "GK$(openssl rand -hex 12)"; openssl rand -hex 32
+ansible-vault edit inventory/group_vars/all/vault.yml   # vault_garage_<name>_key_id / _secret_key
+```
+
+then add an entry (`name`, `id`, `secret`, `buckets`) to `garage_keys` and run `--tags garage`. Changing a secret in Vault replaces the key in Garage on the next run.
+
+### The AWS CLI in WSL
+
+The role installs AWS CLI v2 as the user into `~/.local` if it isn't there (official installer, `--install-dir ~/.local/aws-cli --bin-dir ~/.local/bin`), and adds a `homeserver` profile, leaving any other profile alone:
+
+- `~/.aws/config`: `[profile homeserver]` with `region = garage` and `endpoint_url = http://10.77.0.10:3900`
+- `~/.aws/credentials`: `[homeserver]` with the `wsl` key (outside the repo, mode 0600)
+
+```bash
+aws --profile homeserver s3 ls
+aws --profile homeserver s3 cp ./file s3://general/file
+export AWS_PROFILE=homeserver   # or for the whole shell
+```
+
+SDKs read the same profile (`AWS_PROFILE=homeserver`, or `boto3.Session(profile_name="homeserver")`).
+
+### Rebuilding the container
+
+```bash
+incus rebuild images:ubuntu/26.04 garage --force   # or: incus delete --force garage
+ansible-playbook site.yml --tags garage
+```
+
+The role recreates/reinstalls everything in the container; the objects on `garage-data` are still there. Garage itself is managed inside the container with `incus exec garage -- garage status` (or `bucket list`, `key list`).

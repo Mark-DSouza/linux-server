@@ -540,7 +540,7 @@
   vars:
     incus: "{{ incus_client_bin }}"
     aws: "{{ garage_aws_cli }} --profile {{ garage_aws_profile }}"
-    instance: "{{ (garage_instance_info.stdout | default('{}', true) | from_json).metadata | default({}) }}"
+    instance: "{{ garage_instance_info.stdout | default('{}', true) | from_json }}"
     scratch: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/homeserver-verify"
     pgbackrest_key: "{{ garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first }}"
   tasks:

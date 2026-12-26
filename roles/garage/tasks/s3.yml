@@ -1,0 +1,123 @@
+# Buckets, keys and permissions through Garage's admin API (v2), from inside
+# the container. Requests carry the admin token, so their output is hidden:
+# rerun with the task's no_log removed to debug.
+
+- name: Manage buckets and keys
+  delegate_to: "{{ garage_instance }}"
+  module_defaults:
+    ansible.builtin.uri:
+      headers:
+        Authorization: "Bearer {{ vault_garage_admin_token }}"
+      body_format: json
+      timeout: 60
+  block:
+    - name: List buckets
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/ListBuckets"
+      register: garage_bucket_list
+      no_log: true
+
+    - name: Create missing buckets
+      vars:
+        existing: "{{ garage_bucket_list.json | map(attribute='globalAliases') | flatten }}"
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/CreateBucket"
+        method: POST
+        body: { globalAlias: "{{ item }}" }
+      loop: "{{ garage_buckets | difference(existing) }}"
+      changed_when: true
+      no_log: true
+
+    - name: List buckets again
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/ListBuckets"
+      register: garage_bucket_list
+      no_log: true
+
+    - name: Read each key
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/GetKeyInfo?id={{ item.id | urlencode }}&showSecretKey=true"
+        status_code: [200, 400, 404]
+      loop: "{{ garage_keys }}"
+      register: garage_key_read
+      no_log: true
+
+    # A secret that no longer matches Vault means the key was rotated there.
+    - name: Delete keys whose secret changed in Vault
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/DeleteKey?id={{ item.item.id | urlencode }}"
+        method: POST
+      loop: "{{ garage_key_read.results | selectattr('status', 'equalto', 200) | list }}"
+      when: item.json.secretAccessKey != item.item.secret
+      changed_when: true
+      no_log: true
+
+    - name: Import keys with their IDs and secrets from Vault
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/ImportKey"
+        method: POST
+        body:
+          accessKeyId: "{{ item.item.id }}"
+          secretAccessKey: "{{ item.item.secret }}"
+          name: "{{ item.item.name }}"
+      loop: "{{ garage_key_read.results }}"
+      when: item.status != 200 or item.json.secretAccessKey != item.item.secret
+      changed_when: true
+      no_log: true
+
+    - name: Read each key's bucket permissions
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/GetKeyInfo?id={{ item.id | urlencode }}"
+      loop: "{{ garage_keys }}"
+      register: garage_key_perms
+      no_log: true
+
+    - name: Work out the permission changes
+      ansible.builtin.set_fact:
+        garage_perm_changes: >-
+          {%- set out = [] -%}
+          {%- set ids = {} -%}
+          {%- for b in garage_bucket_list.json -%}
+            {%- for alias in b.globalAliases -%}{%- set _ = ids.update({alias: b.id}) -%}{%- endfor -%}
+          {%- endfor -%}
+          {%- for r in garage_key_perms.results -%}
+            {%- set have = {} -%}
+            {%- for b in r.json.buckets -%}{%- set _ = have.update({b.id: b.permissions}) -%}{%- endfor -%}
+            {%- set want = {} -%}
+            {%- for name, perms in r.item.buckets.items() -%}{%- set _ = want.update({ids[name]: perms}) -%}{%- endfor -%}
+            {%- for id in (have.keys() | list + want.keys() | list) | unique -%}
+              {%- set allow = {} -%}
+              {%- set deny = {} -%}
+              {%- for p in ['read', 'write', 'owner'] -%}
+                {%- set h = have.get(id, {}).get(p, false) | bool -%}
+                {%- set w = want.get(id, {}).get(p, false) | bool -%}
+                {%- if w and not h -%}{%- set _ = allow.update({p: true}) -%}{%- endif -%}
+                {%- if h and not w -%}{%- set _ = deny.update({p: true}) -%}{%- endif -%}
+              {%- endfor -%}
+              {%- if allow or deny -%}
+                {%- set _ = out.append({'key': r.item.id, 'name': r.item.name, 'bucket': id, 'allow': allow, 'deny': deny}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ out }}
+      no_log: true
+
+    - name: Grant missing permissions
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/AllowBucketKey"
+        method: POST
+        body: { bucketId: "{{ item.bucket }}", accessKeyId: "{{ item.key }}", permissions: "{{ item.allow }}" }
+      loop: "{{ garage_perm_changes | selectattr('allow') | list }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.allow.keys() | join(',') }}"
+      changed_when: true
+
+    - name: Revoke permissions that aren't declared
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/DenyBucketKey"
+        method: POST
+        body: { bucketId: "{{ item.bucket }}", accessKeyId: "{{ item.key }}", permissions: "{{ item.deny }}" }
+      loop: "{{ garage_perm_changes | selectattr('deny') | list }}"
+      loop_control:
+        label: "{{ item.name }}: {{ item.deny.keys() | join(',') }}"
+      changed_when: true

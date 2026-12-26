@@ -8,4 +8,5 @@
     - { role: base, tags: [base] }
     - { role: tailscale, tags: [tailscale] }
     - { role: incus, tags: [incus] }
-    # Later layers, in order: garage, database
+    - { role: garage, tags: [garage] }
+    # Later layers, in order: database

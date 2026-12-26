@@ -1,0 +1,106 @@
+# The binary is downloaded once to the server's cache (it's ~70 MB from a
+# slow mirror) and pushed into the container, so a rebuild doesn't fetch it
+# again.
+- name: Create the server's download cache
+  ansible.builtin.file:
+    path: /var/cache/homeserver
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download Garage {{ garage_version }} to the server's cache
+  ansible.builtin.get_url:
+    url: "{{ garage_url }}"
+    dest: "/var/cache/homeserver/garage-{{ garage_version }}"
+    checksum: "sha256:{{ garage_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+    timeout: 1800
+
+- name: Check the Garage binary in the container
+  delegate_to: "{{ garage_instance }}"
+  ansible.builtin.stat:
+    path: /usr/local/bin/garage
+    checksum_algorithm: sha256
+  register: garage_binary
+
+- name: Put Garage {{ garage_version }} in the container
+  ansible.builtin.command: >-
+    incus file push --uid 0 --gid 0 --mode 0755
+    /var/cache/homeserver/garage-{{ garage_version }}
+    {{ garage_instance }}/usr/local/bin/garage
+  when: garage_binary.stat.checksum | default('') != garage_sha256
+  changed_when: true
+  notify: Restart garage
+
+# Inside the garage container.
+
+- name: Install Garage in the container
+  delegate_to: "{{ garage_instance }}"
+  block:
+    - name: Create the garage group
+      ansible.builtin.group:
+        name: garage
+        gid: "{{ garage_gid }}"
+        system: true
+
+    - name: Create the garage user
+      ansible.builtin.user:
+        name: garage
+        uid: "{{ garage_uid }}"
+        group: garage
+        system: true
+        home: /var/lib/garage
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    # /var/lib/garage is the volume's root.
+    - name: Create the data and metadata directories on the volume
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: garage
+        group: garage
+        mode: "0750"
+      loop: [/var/lib/garage, /var/lib/garage/meta, /var/lib/garage/data]
+
+    - name: Write /etc/garage.toml
+      ansible.builtin.template:
+        src: garage.toml.j2
+        dest: /etc/garage.toml
+        owner: root
+        group: garage
+        mode: "0640"
+      diff: false
+      notify: Restart garage
+
+    - name: Install the garage service
+      ansible.builtin.template:
+        src: garage.service.j2
+        dest: /etc/systemd/system/garage.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart garage
+
+    - name: Enable and start garage
+      ansible.builtin.systemd_service:
+        name: garage
+        enabled: true
+        state: started
+        daemon_reload: true
+
+- name: Apply a pending garage restart
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Garage to be healthy
+  delegate_to: "{{ garage_instance }}"
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/health"
+    status_code: 200
+  register: garage_health
+  until: garage_health.status == 200
+  retries: 30
+  delay: 2
