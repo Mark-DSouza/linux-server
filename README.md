@@ -74,6 +74,17 @@ Every check runs even if one fails; the final `summary: every check passed` task
 
 Run `ansible-playbook site.yml` a second time. The recap must show `changed=0`.
 
+### Changing the network safely
+
+The installer's `/etc/netplan/00-installer-config.yaml` holds the Wi-Fi password: never print or commit it, and don't rewrite it. The base role backs it up once to `/root/netplan-backup/` and keeps its own settings in `/etc/netplan/90-homeserver-ethernet.yaml`. Before changing netplan, arm a rollback the same way:
+
+```bash
+ssh root@192.168.0.62 "systemd-run --on-active=10min --unit=homeserver-rollback-netplan \
+  /bin/sh -c 'rm -f /etc/netplan/90-homeserver-ethernet.yaml; netplan apply'"
+ansible-playbook site.yml --tags network
+ssh root@192.168.0.62 true && ssh root@192.168.0.62 systemctl stop homeserver-rollback-netplan.timer
+```
+
 ### Changing SSH or the firewall safely
 
 Anything that could cut off SSH (ufw, sshd, network) gets a rollback timer first:
@@ -116,6 +127,20 @@ The auth key is only used for the first login: once the node is logged in, later
 The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
 
 LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+
+## Host settings (base role)
+
+| What | How | Tag |
+|---|---|---|
+| Security updates | unattended-upgrades daily; **never restarts on its own**. A pending restart shows in the login message: restart by hand with `sudo reboot`. | `updates` |
+| Swap | zram (`ram / 2`, zstd, priority 100) used first; `/swap.img` (3.3 GiB, priority -1) as fallback. | `swap` |
+| Lid and sleep | logind ignores the lid (and suspend/hibernate keys); sleep, suspend and hibernate are disallowed and their targets masked. | `power` |
+| Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
+| Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
+| Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
+| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (default `false`). Set it to `true` once the new battery is fitted (charge limit ~60%), then run `ansible-playbook site.yml --tags battery`. | `battery` |
+
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`.
 
 ## Incus (EC2)
 
