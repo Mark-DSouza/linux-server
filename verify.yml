@@ -186,6 +186,141 @@
         quiet: true
       register: check_ufw_allows_tailscale
 
+- name: "Verify: host"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tasks:
+    - name: "host: unattended security upgrades are on, automatic restart is off"
+      ansible.builtin.shell: >-
+        apt-config dump
+        | grep -E '^(APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)|Unattended-Upgrade::(Automatic-Reboot|Allowed-Origins::)) '
+      register: check_unattended_upgrades
+      changed_when: false
+      failed_when: >-
+        check_unattended_upgrades.rc != 0 or
+        'APT::Periodic::Unattended-Upgrade "1";' not in check_unattended_upgrades.stdout or
+        'APT::Periodic::Update-Package-Lists "1";' not in check_unattended_upgrades.stdout or
+        '-security";' not in check_unattended_upgrades.stdout or
+        'Unattended-Upgrade::Automatic-Reboot "false";' not in check_unattended_upgrades.stdout
+
+    - name: "host: the apt upgrade timer is active"
+      ansible.builtin.command: systemctl is-active apt-daily-upgrade.timer
+      register: check_apt_upgrade_timer
+      changed_when: false
+      failed_when: check_apt_upgrade_timer.stdout != 'active'
+
+    - name: "host: a pending restart is announced at login"
+      ansible.builtin.shell: >-
+        test -x /etc/update-motd.d/98-reboot-required &&
+        test -x /usr/lib/update-notifier/update-motd-reboot-required &&
+        grep -Eq '^session\s+optional\s+pam_motd\.so\s+motd=/run/motd\.dynamic' /etc/pam.d/sshd
+      register: check_reboot_notice
+      changed_when: false
+
+    - name: "host: zram swap is active and used before the swap file"
+      ansible.builtin.command: swapon --show=NAME,PRIO --noheadings --raw
+      register: check_zram_swap
+      changed_when: false
+      vars:
+        swaps: "{{ dict(check_zram_swap.stdout_lines | map('split') | list) }}"
+      failed_when: >-
+        check_zram_swap.rc != 0 or
+        '/dev/zram0' not in swaps or '/swap.img' not in swaps or
+        (swaps['/dev/zram0'] | int) <= (swaps['/swap.img'] | int)
+
+    - name: "host: logind ignores the lid (on battery, on AC, docked)"
+      ansible.builtin.shell: >-
+        for p in HandleLidSwitch HandleLidSwitchExternalPower HandleLidSwitchDocked; do
+        echo "$p=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1
+        org.freedesktop.login1.Manager $p)"; done
+      register: check_lid_ignored
+      changed_when: false
+      failed_when: >-
+        check_lid_ignored.rc != 0 or
+        check_lid_ignored.stdout_lines | reject('search', '=s "ignore"$') | list | length > 0
+
+    - name: "host: sleep, suspend and hibernate are disabled"
+      ansible.builtin.shell: >-
+        systemctl is-enabled sleep.target suspend.target hibernate.target
+        hybrid-sleep.target suspend-then-hibernate.target;
+        for m in CanSuspend CanHibernate CanHybridSleep CanSuspendThenHibernate; do
+        echo "$m=$(busctl call org.freedesktop.login1 /org/freedesktop/login1
+        org.freedesktop.login1.Manager $m)"; done
+      register: check_sleep_disabled
+      changed_when: false
+      failed_when: >-
+        check_sleep_disabled.stdout_lines[:5] | reject('eq', 'masked') | list | length > 0 or
+        check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
+
+    - name: "host: Wi-Fi power saving is off"
+      ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
+      register: check_wifi_power_save_off
+      changed_when: false
+      failed_when: >-
+        check_wifi_power_save_off.rc != 0 or
+        check_wifi_power_save_off.stdout | trim != 'Power save: off'
+
+    - name: "host: Wi-Fi power saving is turned off again at every boot"
+      ansible.builtin.command: systemctl is-enabled homeserver-wifi-powersave-off.service
+      register: check_wifi_power_save_at_boot
+      changed_when: false
+      failed_when: check_wifi_power_save_at_boot.stdout != 'enabled'
+
+    - name: "host: network-online doesn't wait for the unplugged Ethernet port"
+      # Runs the exact commands the unit runs at boot (netplan's drop-in lists
+      # the required interfaces), with a short timeout.
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        systemctl show -P ExecStart systemd-networkd-wait-online.service
+        | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p'
+        | while read -r cmd; do echo "$cmd"; $cmd --timeout=30 || exit 1; done
+      args:
+        executable: /bin/bash
+      register: check_boot_not_waiting_on_ethernet
+      changed_when: false
+
+    - name: "host: Ethernet is set up as optional DHCP"
+      ansible.builtin.command: netplan get ethernets.{{ ethernet_interface }}
+      register: check_ethernet_optional_dhcp
+      changed_when: false
+      failed_when: >-
+        check_ethernet_optional_dhcp.rc != 0 or
+        (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
+        (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
+
+    - name: "host: the login message warns when a disk is nearly full"
+      # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
+      ansible.builtin.shell: >-
+        echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
+        echo "high=$(DISK_WARN_PERCENT=101 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')"
+      register: check_disk_usage_warning
+      changed_when: false
+      failed_when: >-
+        check_disk_usage_warning.stdout_lines | first == 'low=0' or
+        check_disk_usage_warning.stdout_lines | last != 'high=0'
+
+    - name: "host: btop is installed"
+      ansible.builtin.command: btop --version
+      register: check_btop
+      changed_when: false
+
+    - name: "host: battery conservation mode matches battery_conservation_mode, now and at boot"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        dev=$(dirname /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode);
+        echo "now=$(cat "$dev/conservation_mode")";
+        echo "boot=$(udevadm test --action=bind "$dev" 2>&1
+        | sed -n 's/.*writing "\([01]\)" to sysfs attribute "conservation_mode".*/\1/p' | tail -n1)"
+      args:
+        executable: /bin/bash
+      register: check_battery_conservation
+      changed_when: false
+      vars:
+        want: "{{ battery_conservation_mode | bool | ternary('1', '0') }}"
+      failed_when: >-
+        check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
+
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false

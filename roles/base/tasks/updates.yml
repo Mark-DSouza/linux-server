@@ -1,0 +1,36 @@
+# Security updates install on their own; the server never restarts on its
+# own. A pending restart shows at login (98-reboot-required motd).
+- name: Install unattended-upgrades and the restart notice
+  ansible.builtin.apt:
+    name: [unattended-upgrades, update-notifier-common]
+    state: present
+    lock_timeout: 600
+
+- name: Turn on daily package lists and unattended upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      // Managed by Ansible (base role).
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"
+
+# Sorts after 50unattended-upgrades (which keeps the stock security origins),
+# so this value wins.
+- name: Never restart automatically after upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52homeserver-unattended-upgrades
+    content: |
+      // Managed by Ansible (base role).
+      Unattended-Upgrade::Automatic-Reboot "false";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Keep the apt upgrade timer running
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+    enabled: true
+    state: started

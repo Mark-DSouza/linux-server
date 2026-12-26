@@ -1,0 +1,29 @@
+# ideapad battery conservation mode (charge limit ~60%), set by
+# battery_conservation_mode: now via sysfs, and at every boot by a udev rule
+# when the ideapad_acpi driver binds.
+- name: Find the ideapad conservation mode switch
+  ansible.builtin.shell: ls -d /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode
+  register: base_conservation_switch
+  changed_when: false
+  failed_when: false
+
+- name: Set battery conservation mode at boot
+  ansible.builtin.copy:
+    dest: /etc/udev/rules.d/90-homeserver-battery.rules
+    content: |
+      # Managed by Ansible (base role): battery_conservation_mode.
+      ACTION=="bind", SUBSYSTEM=="platform", DRIVER=="ideapad_acpi", ATTR{conservation_mode}="{{ base_conservation_value }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: base_conservation_switch.rc == 0
+
+- name: Set battery conservation mode now
+  ansible.builtin.shell: |
+    f={{ base_conservation_switch.stdout_lines[0] | quote }}
+    if [ "$(cat "$f")" != "{{ base_conservation_value }}" ]; then
+      echo {{ base_conservation_value }} > "$f" && echo changed
+    fi
+  register: base_conservation_set
+  changed_when: "'changed' in base_conservation_set.stdout"
+  when: base_conservation_switch.rc == 0

@@ -1,0 +1,14 @@
+# Things to see and use when logging in.
+- name: Warn at login when a disk is nearly full
+  ansible.builtin.template:
+    src: motd-disk-usage.sh.j2
+    dest: /etc/update-motd.d/60-homeserver-disk-usage
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install btop
+  ansible.builtin.apt:
+    name: btop
+    state: present
+    lock_timeout: 600

@@ -1,0 +1,7 @@
+# Managed by Ansible (base role). Merged on top of 00-installer-config.yaml.
+network:
+  version: 2
+  ethernets:
+    {{ ethernet_interface }}:
+      dhcp4: true
+      optional: true
