@@ -168,6 +168,45 @@
         check_ssh_over_tailscale.rc != 0 or
         (check_ssh_over_tailscale.stdout.split() | default(['', '', ''], true))[2] | default('') != ts_ipv4
 
+    - name: "tailscale: the server advertises the Incus subnet {{ incus_bridge_subnet }}"
+      # Only the routes: the full prefs include account details.
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        tailscale debug prefs
+        | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("AdvertiseRoutes") or []))'
+      args:
+        executable: /bin/bash
+      register: check_tailscale_advertises_subnet
+      changed_when: false
+      failed_when: >-
+        check_tailscale_advertises_subnet.rc != 0 or
+        incus_bridge_subnet not in (check_tailscale_advertises_subnet.stdout | from_json)
+
+    - name: "tailscale: IP forwarding is on and persists across reboots"
+      ansible.builtin.shell: >-
+        sysctl -n net.ipv4.ip_forward;
+        grep -hs '^net.ipv4.ip_forward *= *1' /etc/sysctl.d/*.conf | head -n1
+      register: check_ip_forwarding
+      changed_when: false
+      failed_when: >-
+        check_ip_forwarding.stdout_lines | length < 2 or
+        check_ip_forwarding.stdout_lines[0] != '1'
+
+    # Needs the homelab owner to approve the route in the admin console.
+    - name: "tailscale: the tailnet (from WSL/Windows) routes {{ incus_bridge_subnet }} via {{ tailscale_hostname }}"
+      ansible.builtin.assert:
+        that: >-
+          (check_tailnet_sees_homeserver.stdout | default('{}', true) | from_json).Peer | default({}) | dict2items
+          | map(attribute='value')
+          | selectattr('HostName', 'equalto', tailscale_hostname)
+          | map(attribute='PrimaryRoutes') | map('default', [], true) | flatten
+          | select('equalto', incus_bridge_subnet) | list | length > 0
+        fail_msg: >-
+          {{ incus_bridge_subnet }} is not an approved route of {{ tailscale_hostname }}:
+          approve it in the Tailscale admin console (Machines → {{ tailscale_hostname }} → Edit route settings)
+        quiet: true
+      register: check_tailnet_routes_incus_subnet
+
     - name: "tailscale: read ufw rules"
       ansible.builtin.command: ufw status verbose
       register: ts_ufw
@@ -186,6 +225,16 @@
         quiet: true
       register: check_ufw_allows_tailscale
 
+    - name: "tailscale: ufw routes Tailscale traffic to the Incus bridge"
+      ansible.builtin.assert:
+        that: >-
+          ts_ufw.stdout_lines
+          | select('search', '^Anywhere on incusbr0\s+ALLOW FWD\s+Anywhere on ' ~ (tailscale_interface | regex_escape))
+          | list | length > 0
+        fail_msg: "No ufw route rule from {{ tailscale_interface }} to incusbr0"
+        quiet: true
+      register: check_ufw_routes_tailscale_to_incus
+
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false
@@ -194,6 +243,8 @@
     incus: "{{ incus_client_bin }}"
     # Small Ubuntu system container; never a VM here (RAM is tight).
     verify_image: images:ubuntu/24.04
+    # Port the container listens on for the reach-from-WSL check.
+    verify_port: 8000
   tasks:
     - name: "incus: storage pool is a btrfs loop file of 300GiB"
       ansible.builtin.shell: >-
@@ -257,6 +308,16 @@
         check_incus_remote_trusted.rc != 0 or
         (check_incus_remote_trusted.stdout | from_json).auth | default('') != 'trusted'
 
+    - name: "incus: WSL client reaches {{ incus_remote }} at the inventory address"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus }} remote list -f json"
+      register: check_incus_remote_address
+      changed_when: false
+      failed_when: >-
+        check_incus_remote_address.rc != 0 or
+        (check_incus_remote_address.stdout | from_json)[incus_remote].Addr | default('')
+          != 'https://' ~ ansible_host ~ ':8443'
+
     - name: "incus: launch, use and delete a container from WSL"
       delegate_to: localhost
       block:
@@ -294,6 +355,30 @@
           failed_when: >-
             check_incus_dhcp.rc != 0 or
             check_incus_dhcp.stdout is not match(bridge_prefix | regex_escape)
+
+        # Through the Tailscale subnet route (#7): WSL → Windows Tailscale →
+        # homeserver → incusbr0. A listener in the container proves TCP both ways.
+        - name: "incus: start a TCP listener in the container"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            systemd-run --unit=verify-listener python3 -m http.server {{ verify_port }}
+          when: check_incus_dhcp is succeeded
+          register: check_incus_listener
+          changed_when: false
+
+        - name: "incus: WSL reaches the container at its own address (Tailscale subnet route)"
+          vars:
+            instance_ip: "{{ check_incus_dhcp.stdout.split()[0] }}"
+          ansible.builtin.command: >-
+            curl -s -o /dev/null -w '%{http_code}' --max-time 10
+            http://{{ instance_ip }}:{{ verify_port }}/
+          when: check_incus_listener is succeeded
+          register: check_incus_reach_from_wsl
+          changed_when: false
+          until: check_incus_reach_from_wsl.stdout == '200'
+          retries: 6
+          delay: 5
+          failed_when: check_incus_reach_from_wsl.stdout != '200'
 
         - name: "incus: the container resolves names and reaches the internet (DNS, NAT)"
           ansible.builtin.command: >-
