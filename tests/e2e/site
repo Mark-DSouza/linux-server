@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The whole system, built from scratch on a throwaway server: site.yml applies in
 # one run, a second run changes nothing, and verify accepts it. Only joining the
-# tailnet is faked. Then some things are broken on purpose, and verify has to
-# notice each one: it fails on exactly the checks for that breakage.
+# tailnet is faked. Then dry runs (see tests/e2e/dry-run). Last, some things are
+# broken on purpose, and verify has to notice each one: it fails on exactly the
+# checks for that breakage.
 #
 # After undoing a breakage, verify has to pass again. The next breakage's verify
 # shows that too, because it allows no failures but its own. The last one is
@@ -20,6 +21,7 @@ in_instance() { ~/.local/bin/incus exec "homeserver:$1" -- "${@:2}"; }
 
 tests/target/apply --twice all
 tests/target/verify all
+tests/e2e/dry-run
 
 echo "--- Broken: root may log in with a password"
 
