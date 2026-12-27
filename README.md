@@ -122,7 +122,7 @@ The unit tests need no server either:
 - **Unused Postgres settings:** the query with which the database role and `verify` find settings that Postgres doesn't use, asked of a scratch cluster.
 - **Firewall rules:** the final rules each role declares.
 
-GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
+GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded (one skip is allowed, see `upgrade` below). It doesn't block merging.
 
 CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one a runner can't pass. A check that isn't listed, has disappeared or didn't run fails the job. Joining the tailnet is faked (`tests/target/fake/tailscale`), so CI has no Tailscale account or key; the rest of Tailscale is real. These scripts refuse to run outside CI.
 
@@ -135,6 +135,8 @@ The `garage` job also deletes the `garage` container and applies the role again:
 The `backup` job takes real backups into Garage and restores one to a point in time (`verify`'s own check), then deletes and rebuilds the `db` container: the earlier backups must still be listed, archiving must work, and the nightly backup service must add a new one. It also breaks the Postgres config on purpose: the run must fail and leave Postgres running on its old settings, `verify` must notice settings that aren't in use, and the next run must apply them.
 
 The `e2e` job (`tests/e2e/site`) applies the whole of `site.yml` to a clean runner, a second time without changes, and runs the whole of `verify.yml`. Then it breaks things on purpose: root password login allowed, an undeclared ufw rule, Garage stopped, the backup timer disabled. Each time `verify.yml` must fail on exactly the checks for that breakage, and pass again once it's undone. It also shows that a broken sshd config isn't loaded when a later role applies pending changes halfway through a run.
+
+The `upgrade` job (`tests/e2e/upgrade`) updates a server the way the laptop is updated: it applies the previous version to a clean runner, writes rows, objects and a backup, and applies the new version on top. The data and backups must still be there, a new backup must succeed, a further run must change nothing, and the new version's `verify.yml` must pass. A branch starts from `main`, and `main` from its previous commit (`tests/starting-version`). If that version is from before CI existed, the job skips the test and says so. `ci-ok` accepts a skip only after checking that itself, so once `main` has these tests, a branch that skips turns red.
 
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
