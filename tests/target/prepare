@@ -36,8 +36,9 @@ sudo swapoff --all
 for zram in /dev/zram*; do
   [ ! -e "$zram" ] || sudo zramctl --reset "$zram"
 done
-# Docker drops forwarded traffic, so Incus instances would have no internet. At
-# this point only Docker has rules in these tables, and ufw is still off.
+# Docker drops forwarded traffic and puts its rules ahead of ufw's, so without
+# this the firewall isn't a fresh server's. At this point only Docker has rules
+# in these tables, and ufw is still off.
 sudo systemctl disable --quiet --now docker.socket docker.service containerd.service
 for iptables in iptables ip6tables; do
   sudo "$iptables" --policy FORWARD ACCEPT

@@ -14,7 +14,7 @@ incus image list
 incus config trust list
 incus operation list
 incus warning list
-nft list ruleset
+nft list table inet incus
 sysctl net.ipv4.ip_forward
 journalctl --no-pager --lines=200 --unit=incus
 for instance in $(incus list --format=csv --columns=n); do
