@@ -7,7 +7,7 @@ garage_url: "https://garagehq.deuxfleurs.fr/_releases/{{ garage_version }}/x86_6
 
 # The container (system container, never a VM).
 garage_image: images:ubuntu/26.04
-garage_memory: 320MiB
+garage_memory: 256MiB
 # security.nesting: Ubuntu 26.04's systemd needs it to start its own
 # sandboxed services (networkd, resolved, journald) in a container.
 garage_instance_config:

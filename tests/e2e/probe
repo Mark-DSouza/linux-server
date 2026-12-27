@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# TEMPORARY (#24): does a container stop when it is asked to?
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+tests/target/packaged-incus-client
+tests/target/apply base,incus,garage,database
+i() { sudo incus "$@"; }
+i launch images:ubuntu/26.04 nested -c security.nesting=true
+i launch images:ubuntu/26.04 plain
+i launch images:ubuntu/26.04 nolog -c security.nesting=true
+sleep 20
+i exec nolog -- systemctl disable --now rsyslog.service syslog.socket || true
+uname -r
+try() {
+  set +e
+  local c=$1 n pid start
+  for n in 1 2 3 4; do
+    i exec "$c" -- timeout 60 systemctl is-system-running --wait
+    pid=$(i query "/1.0/instances/$c/state" | jq .pid)
+    echo "$c $n: rsyslog profile: $(i exec "$c" -- sh -c 'for p in $(pidof rsyslogd); do cat /proc/$p/attr/current; done')"
+    start=$SECONDS
+    if i stop --timeout 40 "$c"; then echo "RESULT $c $n: stopped in $((SECONDS - start)) s"
+    else
+      echo "RESULT $c $n: STUCK"
+      [ "$n" -gt 1 ] || {
+        echo "PID 1: $(sudo cat "/proc/$pid/wchan") $(sudo grep -E 'State|SigBlk|SigCgt' "/proc/$pid/status" | tr '\n' ' ')"
+        sudo cat "/proc/$pid/stack"
+        sudo ps -e -o pid,ppid,stat,wchan:30,label:60,args --forest | grep -A25 "^ *$pid " | cut -c1-220
+        i exec "$c" -- journalctl --no-pager -o short-precise -n 25 | hide_secrets
+        i console --show-log "$c" | tail -n 25
+      }
+      i stop --force "$c"
+    fi
+    i start "$c"
+  done
+}
+for c in nested plain nolog garage db; do try "$c" >"$TARGET_STATE/try-$c" 2>&1 & done
+wait
+cat "$TARGET_STATE"/try-*
+echo "--- the kernel"
+sudo journalctl -k --no-pager | grep -E 'DENIED.*(signal|rsyslog|systemd)|segfault|traps:|oom|memory cgroup' | tail -n 40
+echo "--- summary"; grep -h RESULT "$TARGET_STATE"/try-*
