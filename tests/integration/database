@@ -1,9 +1,35 @@
 #!/usr/bin/env bash
-# TEMPORARY (#21): fail on purpose, to see the diagnosis.
+# The database role on a throwaway server, on top of base and incus and without
+# Garage, so without pgBackRest: it applies, a second run changes nothing, verify
+# accepts it, and the rows survive deleting and rebuilding the container.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "$*"; exit 1; }
+in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
+cluster_id() { in_db runuser -u postgres -- psql -XAtc "select system_identifier from pg_control_system()"; }
+
 tests/target/packaged-incus-client
-tests/target/apply --skip pgbackrest base,incus,database
-pw=$(awk '$1 == "vault_db_password_app" {print $2}' "$TARGET_STATE/secrets")
-~/.local/bin/incus exec homeserver:db -- runuser -u postgres -- psql -Xc "CREATE ROLE app PASSWORD '$pw'" >/dev/null 2>&1 || true
-exit 1
+tests/target/apply --twice --skip pgbackrest base,incus,database
+tests/target/verify --skip pgbackrest database
+
+tests/target/psql app -c "create table rebuild_test (n integer primary key)" \
+  -c "insert into rebuild_test select generate_series(1, 1000)"
+cluster=$(cluster_id)
+
+~/.local/bin/incus delete --force homeserver:db
+tests/target/apply --skip pgbackrest database
+
+rows=$(tests/target/psql app -c "select count(*), sum(n) from rebuild_test")
+[ "$rows" = "1000|500500" ] || fail "After the rebuild the 1000 rows are: $rows"
+[ "$(cluster_id)" = "$cluster" ] || fail "The rebuilt container has another cluster"
+echo "ok: the rebuilt container adopted the cluster, with the rows written before"
+tests/target/verify --skip pgbackrest database
+
+# Diagnosis prints these after a failure, so they must not hold a password.
+awk '$1 ~ /^vault_db_password_/ {print $2}' "$TARGET_STATE/secrets" >"$TARGET_STATE/db-passwords"
+[ -s "$TARGET_STATE/db-passwords" ] || fail "No database passwords in the secrets"
+in_db sh -c 'journalctl --no-pager; cat /var/log/postgresql/*.log' >"$TARGET_STATE/db-logs"
+grep -qF "Invoked with" "$TARGET_STATE/db-logs" || fail "Ansible's calls are not in the container's journal"
+if grep -qFf "$TARGET_STATE/db-passwords" "$TARGET_STATE/db-logs"; then fail "The container's logs contain a password"; fi
+echo "ok: the container's logs contain no password"
