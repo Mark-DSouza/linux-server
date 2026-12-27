@@ -12,7 +12,7 @@ base_zram_priority: 100
 base_netplan_ethernet: /etc/netplan/90-homeserver-ethernet.yaml
 
 # Login warning when any filesystem is at least this full (percent).
-base_disk_warn_percent: 85
+base_disk_warn_percent: 86
 
 # battery_conservation_mode (inventory) as the value the driver expects.
 base_conservation_value: "{{ battery_conservation_mode | default(false) | bool | ternary('1', '0') }}"

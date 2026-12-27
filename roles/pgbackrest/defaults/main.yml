@@ -18,7 +18,7 @@ pgbackrest_pg_settings:
   # Close and archive a partly filled WAL segment after this long, which
   # bounds how much recent work a restore can lose. An idle server doesn't
   # switch segments, so this costs nothing when nothing is written.
-  archive_timeout: 15min
+  archive_timeout: 10min
 
 # If Garage is unreachable, WAL piles up in pg_wal. Past this size
 # pgBackRest drops it (breaking point-in-time restore until the next full

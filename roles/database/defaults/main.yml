@@ -16,7 +16,7 @@ db_postgres_gid: 450
 db_settings:
   listen_addresses: "'*'"          # the container's eth0 and lo; pg_hba decides who
   port: "{{ db_port }}"
-  max_connections: 30
+  max_connections: 35
   shared_buffers: 128MB
   effective_cache_size: 256MB
   work_mem: 4MB

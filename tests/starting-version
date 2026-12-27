@@ -14,7 +14,7 @@ fail() { echo "No starting version for the upgrade test: $*" >&2; exit 1; }
 [ "$(git rev-parse --is-shallow-repository)" = false ] || fail "this checkout doesn't have the whole history"
 case ${GITHUB_REF:-} in
   refs/heads/main) version="HEAD^1" ;;
-  refs/*) version=refs/remotes/origin/main ;;
+  refs/*) version=d0d7746 ;;
   *) fail "GITHUB_REF is '${GITHUB_REF:-}'" ;;
 esac
 commit=$(git rev-parse --verify --quiet "$version^{commit}") || fail "there is no $version"

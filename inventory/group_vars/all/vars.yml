@@ -86,7 +86,7 @@ garage_aws_cli: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/aws"
 # is on incusbr0, so WSL reaches it through the Tailscale subnet route.
 db_instance: db
 db_address: 10.77.0.20
-db_memory_limit: 512MiB
+db_memory_limit: 640MiB
 db_port: 5432
 # Custom Incus storage volume holding the data, so the container can be
 # rebuilt without losing it.

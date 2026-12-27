@@ -7,7 +7,7 @@ garage_url: "https://garagehq.deuxfleurs.fr/_releases/{{ garage_version }}/x86_6
 
 # The container (system container, never a VM).
 garage_image: images:ubuntu/26.04
-garage_memory: 256MiB
+garage_memory: 320MiB
 # security.nesting: Ubuntu 26.04's systemd needs it to start its own
 # sandboxed services (networkd, resolved, journald) in a container.
 garage_instance_config:
@@ -31,4 +31,4 @@ garage_admin_port: 3903
 garage_admin_url: "http://127.0.0.1:{{ garage_admin_port }}"
 
 # RAM is tight: Garage's default write buffer is 256MiB, the whole limit.
-garage_block_ram_buffer_max: 32MiB
+garage_block_ram_buffer_max: 48MiB
