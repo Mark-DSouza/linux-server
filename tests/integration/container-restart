@@ -23,6 +23,7 @@ data() {
   tests/target/psql app -c "select count(*), sum(n) from restart_test"
   tests/target/s3 wsl s3 cp --no-progress s3://general/restart-test - | sha256sum
 }
+postgres_log() { in_instance db sh -c 'cat /var/log/postgresql/*.log'; }
 restarted() { # restarted <instance> <when it had booted> <its memory limit now>
   [ "$(booted "$1")" != "$2" ] || fail "$1 was not restarted"
   expect "$1 restarted with its new memory limit" "$3" "$(setting "$1" limits.memory)"
@@ -33,6 +34,8 @@ tests/target/psql app -c "create table restart_test (n integer primary key)" \
   -c "insert into restart_test select generate_series(1, 1000)"
 head -c 20M /dev/urandom | tests/target/s3 wsl s3 cp - s3://general/restart-test
 before=$(data)
+# Earlier lines are about the test before this one, which deletes db while it runs.
+log_lines=$(postgres_log | wc -l)
 garage_booted=$(booted garage)
 db_booted=$(booted db)
 
@@ -88,10 +91,9 @@ restarted db "$db_booted" 512MiB
 expect "the data is still there" "$before" "$(data)"
 grep "so it was forced" "$TARGET_STATE/restarts.log" || echo "No shutdown hung by itself"
 
-in_instance db sh -c 'cat /var/log/postgresql/*.log' >"$TARGET_STATE/postgres.log"
-grep -q "database system was shut down at" "$TARGET_STATE/postgres.log" || fail "Postgres's log doesn't say how it had stopped"
-if grep "not properly shut down" "$TARGET_STATE/postgres.log"; then fail "Postgres was not stopped cleanly"; fi
-echo "ok: Postgres was always stopped cleanly"
+log=$(postgres_log | tail -n "+$((log_lines + 1))")
+if grep "not properly shut down" <<<"$log"; then fail "Postgres was not stopped cleanly"; fi
+expect "Postgres started 3 times, each time after a clean stop" 3 "$(grep -c "database system was shut down at" <<<"$log")"
 
 tests/target/psql app -c "drop table restart_test"
 tests/target/s3 wsl s3 rm s3://general/restart-test
