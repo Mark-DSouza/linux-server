@@ -404,12 +404,20 @@
     - name: "host: network-online doesn't wait for the unplugged Ethernet port"
       tags: [laptop_hardware]
       # Runs the exact commands the unit runs at boot (netplan's drop-in lists
-      # the required interfaces), with a short timeout.
-      ansible.builtin.shell: >-
-        set -o pipefail;
-        systemctl show -P ExecStart systemd-networkd-wait-online.service
-        | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p'
-        | while read -r cmd; do echo "$cmd"; $cmd --timeout=30 || exit 1; done
+      # the required interfaces), with a short timeout. If netplan reads its
+      # settings before the Wi-Fi card is there, as it does at boot, it finds
+      # nothing to wait for: then its link is missing and systemd skips the unit.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        unit=systemd-networkd-wait-online.service
+        link=$(systemctl cat "$unit" | sed -n 's/^ConditionPathIsSymbolicLink=//p')
+        if [ -n "$link" ] && [ ! -L "$link" ]; then
+          echo "systemd skips the wait: there is no $link"
+          exit 0
+        fi
+        commands=$(systemctl show -P ExecStart "$unit" | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p')
+        [ -n "$commands" ] || { echo "$unit runs nothing" >&2; exit 1; }
+        while read -r cmd; do echo "$cmd"; $cmd --timeout=30 || exit 1; done <<<"$commands"
       args:
         executable: /bin/bash
       register: check_boot_not_waiting_on_ethernet
