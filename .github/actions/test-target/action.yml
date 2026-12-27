@@ -1,0 +1,22 @@
+name: Test target
+description: Turn this runner into a throwaway homeserver, run a test on it, and print its state if that fails.
+inputs:
+  test:
+    description: The script to run, such as tests/integration/base.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/test-tools
+
+    - shell: bash
+      run: tests/target/prepare
+
+    - shell: bash
+      run: '"$TEST"'
+      env:
+        TEST: ${{ inputs.test }}
+
+    - if: failure()
+      shell: bash
+      run: tests/target/diagnose

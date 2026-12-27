@@ -1,0 +1,12 @@
+# The verify checks that don't run in CI: <check>  <why>. Verify skips them by
+# tag; tests/target/verify fails if any other check is skipped, or one of these runs.
+# Add a layer's checks below its comment, and leave the comments in place.
+
+# --- base
+check_wifi_power_save_off           a runner has no Wi-Fi card
+check_wifi_power_save_at_boot       a runner has no Wi-Fi card
+check_boot_not_waiting_on_ethernet  the netplan steps are skipped, a runner has no installer netplan file
+check_ethernet_optional_dhcp        the netplan steps are skipped, a runner has no installer netplan file
+check_battery_conservation          a runner has no battery
+
+# --- tailscale

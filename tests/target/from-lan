@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run a command as this user on the test LAN's client machine (a network
+# namespace): tests/target/from-lan <command>...
+# Its connections to $TARGET_ADDRESS pass through ufw. The runner's own don't:
+# they use loopback, which ufw always allows. Of the environment, only PATH and
+# HOME are passed on.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+exec sudo ip netns exec lan-client \
+  sudo --user "$(id -un)" env "PATH=$PATH" "HOME=$HOME" "$@"

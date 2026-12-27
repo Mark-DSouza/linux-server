@@ -1,0 +1,11 @@
+# CI only, added to hosts.yml by tests/target/lib.sh: the GitHub runner stands
+# in for the laptop. Its settings are those in group_vars/all, except the few in
+# group_vars/ci.yml. The address exists only on the runner (a test LAN made by
+# tests/target/prepare, in a range reserved for documentation), so a mistake
+# can't reach a real machine.
+ci:
+  hosts:
+    homeserver:
+      ansible_host: 198.51.100.2
+    db:
+    garage:

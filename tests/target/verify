@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run verify.yml's checks for some layers against the test target:
+#   tests/target/verify <tags>
+# Fails if a check fails, or if a check that skipped-checks doesn't list is skipped.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+status=0
+playbook verify verify.yml --tags "$1" --skip-tags laptop_hardware,tailnet || status=1
+tests/target/checks-ran.py "$1" verify.yml tests/target/skipped-checks "$TARGET_STATE/verify.tsv" || status=1
+exit "$status"

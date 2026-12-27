@@ -1,0 +1,15 @@
+# What must differ from group_vars/all when a GitHub runner stands in for the
+# laptop (see inventory/ci.yml). Keep it short: every line here is something CI
+# doesn't test. Add a layer's settings below its comment, and leave the comments.
+
+# --- base
+laptop_hardware: false
+lan_subnet: 198.51.100.0/24
+
+# --- tailscale
+
+# --- incus
+
+# --- garage
+
+# --- database

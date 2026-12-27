@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose.
+set -x
+systemctl --failed --no-pager
+systemctl status --no-pager --lines=5 ssh ufw systemd-logind unattended-upgrades \
+  apt-daily-upgrade.timer systemd-zram-setup@zram0
+ufw status verbose
+ufw show added
+iptables -S
+sshd -T | grep -E '^(permitrootlogin|passwordauthentication|pubkeyauthentication) '
+ss -tlnp
+swapon --show
+free -m
+df -h /
+journalctl --no-pager --lines=100 --unit=ssh --unit='ssh@*'
+journalctl --no-pager --lines=1000 --boot | grep -v 'pam_unix(sudo:session)'

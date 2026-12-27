@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Turn this CI runner into a stand-in for a freshly installed homeserver, and
+# into the control node that manages it over SSH. Run once per job.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+# --- Throwaway secrets, in place of the real Vault file (in this checkout only).
+echo "Generating secrets"
+hex() { openssl rand -hex "$1"; }
+cat >"$TARGET_STATE/secrets" <<END
+vault_tailscale_authkey $(hex 24)
+vault_garage_rpc_secret $(hex 32)
+vault_garage_admin_token $(hex 32)
+vault_garage_wsl_key_id GK$(hex 12)
+vault_garage_wsl_secret_key $(hex 32)
+vault_garage_pgbackrest_key_id GK$(hex 12)
+vault_garage_pgbackrest_secret_key $(hex 32)
+vault_db_password_app $(hex 16)
+END
+hex 16 >"$ANSIBLE_VAULT_PASSWORD_FILE"
+sed 's/ \(.*\)/: "\1"/' "$TARGET_STATE/secrets" \
+  | ansible-vault encrypt --output inventory/group_vars/all/vault.yml
+
+# --- What the runner image has and the server doesn't.
+echo "Removing what the server doesn't have"
+# A runner has never run its daily upgrade, so enabling the timer would start
+# one right away, holding the apt lock for minutes.
+sudo mkdir -p /var/lib/systemd/timers
+sudo touch /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer
+# Swap of its own: a file on some runners, and on others zram0, which the base
+# role sets up itself.
+sudo swapoff --all
+for zram in /dev/zram*; do
+  [ ! -e "$zram" ] || sudo zramctl --reset "$zram"
+done
+# Docker drops forwarded traffic, so Incus instances would have no internet. At
+# this point only Docker has rules in these tables, and ufw is still off.
+sudo systemctl disable --quiet --now docker.socket docker.service containerd.service
+for iptables in iptables ip6tables; do
+  sudo "$iptables" --policy FORWARD ACCEPT
+  for table in filter nat; do
+    sudo "$iptables" --table "$table" --flush
+    sudo "$iptables" --table "$table" --delete-chain
+  done
+done
+sudo ip link delete docker0
+sudo sysctl --quiet --write net.ipv4.ip_forward=0
+
+# --- What the Ubuntu installer leaves behind. mark isn't in the sudo group yet,
+# so that the base role has to see to it.
+echo "Adding what the installer leaves behind"
+sudo useradd --create-home --shell /bin/bash mark
+sudo fallocate -l 1G /swap.img
+sudo chmod 600 /swap.img
+sudo mkswap --quiet /swap.img
+sudo swapon /swap.img
+sudo apt-get -qq update
+
+# --- A home network: the server's address, and a client in its own network
+# namespace, whose connections pass through ufw (see from-lan).
+echo "Setting up the test LAN and SSH"
+sudo ip netns add lan-client
+sudo ip link add lan0 type veth peer name eth0 netns lan-client
+sudo ip address add "$TARGET_ADDRESS/24" dev lan0
+sudo ip link set lan0 up
+sudo ip -n lan-client address add 198.51.100.100/24 dev eth0
+sudo ip -n lan-client link set eth0 up
+sudo ip -n lan-client link set lo up
+
+# --- SSH as root with the control node's key, as after the README's bootstrap.
+ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+sudo install -d -m 700 /root/.ssh
+sudo install -m 600 ~/.ssh/id_ed25519.pub /root/.ssh/authorized_keys
+sudo systemctl start ssh
+ssh-keyscan -T 30 "$TARGET_ADDRESS" >>~/.ssh/known_hosts
+ansible homeserver -m ansible.builtin.ping
