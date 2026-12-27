@@ -2,8 +2,9 @@
 # Backups of the database into Garage on a throwaway server: the pgbackrest role
 # applies on top of garage and database, a second run changes nothing, and verify
 # backs up and restores to a point in time. Backups carry on after the db container
-# is rebuilt. Settings that Postgres rejects never cause a restart, verify notices
-# settings that aren't in use, and the next run applies them.
+# is rebuilt, and after both containers restart for new settings (container-restart).
+# Settings that Postgres rejects never cause a restart, verify notices settings that
+# aren't in use, and the next run applies them.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -47,6 +48,11 @@ after=$(backups)
 expect "the earlier backups are still listed" "$before" "$(head -n -1 <<<"$after")"
 [[ $(tail -n 1 <<<"$after") == *[FD] ]] || fail "The nightly backup service made no backup: $after"
 echo "ok: the nightly backup service made a new backup"
+
+# --- Restarts of both containers for new settings
+
+tests/integration/container-restart
+verify_backups garage,pgbackrest
 
 # --- Settings that Postgres rejects, and what a rejected run leaves behind
 
