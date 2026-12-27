@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The base role on a throwaway server: it applies, a second run changes nothing,
+# verify accepts it, and logins work as the README says.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+tests/target/apply --twice base
+tests/target/verify base
+
+# Logins from another machine on the home network, so through the firewall.
+by_key() {
+  tests/target/from-lan ssh -o ConnectTimeout=15 -o BatchMode=yes \
+    -o PreferredAuthentications=publickey "$1@$TARGET_ADDRESS" id -un
+}
+by_password() {
+  tests/target/from-lan sshpass -f "$TARGET_STATE/password" ssh -o ConnectTimeout=15 -o NumberOfPasswordPrompts=1 \
+    -o PubkeyAuthentication=no -o PreferredAuthentications=password "$1@$TARGET_ADDRESS" id -un
+}
+
+for user in root mark; do
+  [ "$(by_key "$user")" = "$user" ] || { echo "$user can't log in with the key"; exit 1; }
+  echo "ok: $user logs in with the key"
+done
+
+# With the right password, mark gets in and root doesn't. The runner's root has
+# no password at first, which would refuse it whatever sshd says. So root gets
+# one too, and has to get in while sshd allows it.
+password=$(openssl rand -hex 16)
+echo "$password" >"$TARGET_STATE/password"
+printf '%s\n' "root:$password" "mark:$password" | sudo chpasswd
+[ "$(by_password mark)" = mark ] || { echo "mark can't log in with a password"; exit 1; }
+echo "ok: mark logs in with a password"
+
+allow=/etc/ssh/sshd_config.d/00-allow-root.conf # read before 00-homeserver.conf
+echo "PermitRootLogin yes" | sudo tee "$allow" >/dev/null
+sudo systemctl restart ssh
+root=$(by_password root) || true
+sudo rm "$allow"
+sudo systemctl restart ssh
+[ "$root" = root ] || { echo "root can't log in with a password even when sshd allows it, so this test proves nothing"; exit 1; }
+
+if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
+  echo "root was not refused with the right password: $output"
+  exit 1
+fi
+echo "ok: root is refused with the right password, and gets in when sshd allows it"
