@@ -19,14 +19,16 @@ inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fa
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
-tests/                          checks that need no server (see Tests)
-.github/workflows/ci.yml        runs them on every push
+tests/                          checks for WSL, and tests that only run in CI (see Tests)
+.github/workflows/ci.yml        runs them all on every push
+callback_plugins/               adds a summary to a dry run
+docs/adr/                       why some things are the way they are
 site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
 ```
 
-To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the same name, and add a `Verify: <name>` play to `verify.yml` (before the summary play) whose checks register results as `check_<what>`.
+To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the same name, and add a `Verify: <name>` play to `verify.yml` (before the summary play) whose checks register results as `check_<what>`. It also needs tests: see [What a change needs](#what-a-change-needs).
 
 ## Workflow (from WSL)
 
@@ -67,6 +69,14 @@ ansible-playbook site.yml --tags base     # one layer
 ansible-playbook site.yml --check --diff  # dry run
 ```
 
+A dry run changes nothing, on the server or in WSL, and prints no secrets. **Read its last lines too:** Ansible doesn't run commands in a dry run and shows them as skipped, so `changed=0` alone doesn't mean there is nothing to do. The run ends with `DRY RUN: a real run would also run these …`, or with `a real run would run nothing else`.
+
+What a dry run can't tell you:
+
+- **A layer that isn't there yet.** It compares with what's on the server, so it stops with an error at the first thing that isn't installed or isn't running, such as a deleted container.
+- **Restarts that follow from a listed command**, and whether changed Postgres settings need a reload or a restart.
+- **Garage's buckets and keys while its admin token changes.** It says so.
+
 ### 4. Run the acceptance checks
 
 ```bash
@@ -105,43 +115,67 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 
 ## Tests
 
+There are two kinds. **Local checks** need no server and run in WSL and in CI. **Tests on a throwaway server** run only in CI: they apply the real playbooks to a GitHub runner that stands in for `homeserver`, with secrets made up for that run. Neither ever contacts the live server or the tailnet, or uses the real Vault password. [ADR 0001](docs/adr/0001-test-on-a-throwaway-runner.md) says why it's done this way.
+
+### Local checks
+
 ```bash
-tests/check                    # everything that needs no server
+tests/check                    # all of them
 tests/check static             # one group
 tests/check static/shell       # one check
 ```
 
-Run it after committing and before pushing (the secret scan reads commits). The first run installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, one minute); later runs take about 15 seconds. It never uses the real Vault password and never contacts the server.
+Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
-The static checks lint the Ansible code, YAML, shell, Python and GitHub workflows, check the syntax of both playbooks, and fail if a Vault file isn't encrypted or a commit holds a key or token. The last two look at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, and what may run in a dry run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
-The unit tests need no server either:
+### In CI
 
-- **Lockout logic:** which stale ufw rules `ssh_session_rules.py` keeps for an open SSH session. The tests named `known_gap` record rules it gets wrong today.
-- **Templates:** each one is rendered by Ansible with the real settings and made-up secrets. Shell scripts go through shellcheck, and systemd, netplan, sshd and PostgreSQL read their own configs. WSL has no sshd or PostgreSQL server, so the tests that need one are skipped there and run in CI.
-- **Unused Postgres settings:** the query with which the database role and `verify` find settings that Postgres doesn't use, asked of a scratch cluster.
-- **Firewall rules:** the final rules each role declares.
+GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded. It doesn't block merging.
 
-GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
+| Job | What it shows |
+|---|---|
+| `static`, `unit` | The local checks. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
+| `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
+| `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
+| `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. |
+| `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 
-CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one a runner can't pass. A check that isn't listed, has disappeared or didn't run fails the job. Joining the tailnet is faked (`tests/target/fake/tailscale`), so CI has no Tailscale account or key; the rest of Tailscale is real. These scripts refuse to run outside CI.
+The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
-The `base` job also makes runs fail on purpose: a setting changed before the failure must still end up in use (see the comment in `site.yml`), a broken sshd config must never be loaded, and `verify.yml` must notice an sshd that hasn't loaded its config.
+### When a run fails
 
-The `lockout` job tests the protection against locking yourself out, from a client whose traffic really passes through ufw: a stale rule an open SSH session depends on is kept, other stale rules of the role are deleted, and when a new SSH login fails the rollback timer turns ufw off.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`.
+2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
+3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
+4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
 
-The `garage` job also deletes the `garage` container and applies the role again: objects stored earlier must come back with the same checksums, using the same keys.
+These tests refuse to run in WSL. To try a fix, push it to a branch.
 
-The `backup` job takes real backups into Garage and restores one to a point in time (`verify`'s own check), then deletes and rebuilds the `db` container: the earlier backups must still be listed, archiving must work, and the nightly backup service must add a new one. It also breaks the Postgres config on purpose: the run must fail and leave Postgres running on its old settings, `verify` must notice settings that aren't in use, and the next run must apply them.
+### What CI doesn't prove
 
-The `e2e` job (`tests/e2e/site`) applies the whole of `site.yml` to a clean runner, a second time without changes, and runs the whole of `verify.yml`. Then it breaks things on purpose: root password login allowed, an undeclared ufw rule, Garage stopped, the backup timer disabled. Each time `verify.yml` must fail on exactly the checks for that breakage, and pass again once it's undone. It also shows that a broken sshd config isn't loaded when a later role applies pending changes halfway through a run.
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid.
+- **Reboots.** CI checks that things are set to start at boot, not that they do.
+- **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
-- **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
-- **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
-- **Add or change a ufw rule:** update the list in `tests/unit/test_firewall_rules.py`.
-- **Add a check to `verify.yml`:** add its `check_<name>` to `tests/target/verify-checks`, on a line of its own. If a runner can't pass it, tag the task `laptop_hardware` or `tailnet` and write `skipped: <why>` after the name.
-- **Add a CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
-- **Pinned tools:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file) and others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
+So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
+
+### What a change needs
+
+- **A role:** a play in `verify.yml`, a script in `tests/integration/` and a job that runs it. Follow the ones that are there.
+- **A CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
+- **A check in `verify.yml`:** a line with its `check_<name>` in `tests/target/verify-checks`. If a runner can't pass it, tag the task `laptop_hardware` or `tailnet` and write `skipped: <why>` after the name.
+- **A template:** a test with its `@template("<role>/<file>")` mark in `tests/unit/test_templates.py`. If it uses a variable that the role's tasks set from what they find on the server, give that a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
+- **A ufw rule:** the list in `tests/unit/test_firewall_rules.py`.
+- **A command that only reads**, and whose output a later task uses: `check_mode: false`, so that it runs in a dry run too, and a line in `READS` in `tests/unit/test_dry_run.py`. First make sure that it really changes nothing.
+- **A template or file with a secret:** `diff: false`, or `no_log: true` on the task.
+- **A local check:** an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
+- **A pinned tool:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file), others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
 
 ## Access
 
@@ -185,7 +219,7 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
-| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (default `false`). Set it to `true` once the new battery is fitted (charge limit ~60%), then run `ansible-playbook site.yml --tags battery`. | `battery` |
+| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
 
 Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
 
