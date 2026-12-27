@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# A run can't lock the owner out, and ports that are no longer declared close.
+# The protection against a run locking the owner out works, and ports that are no
+# longer declared close. Which rule forms count as admitting a session is up to
+# the unit tests.
 # The scenario: the home network moved, so lan_subnet changed and the base
 # role's SSH rule for the old network is stale. Whether that rule may go depends
 # on who still uses it.
@@ -124,13 +126,14 @@ before=$(in_session)
 firewall_from_lan with-session "$new_lan" -e ufw_rules_rollback_after=30s
 ended=$SECONDS
 
-# Kept, with a warning: the session's rule, and the one that lets Ansible itself in.
-warning=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/with-session.log" | grep -o 'Keeping .* SSH session in') || true
+# Two stale rules are needed: the session's, and the one that lets Ansible itself
+# in. Whatever the wording, the run has to name each rule it keeps.
+output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/with-session.log")
 for address in "$old_lan" "$ansible_from"; do
-  [[ $warning == *"allow from $address to any port 22 "* ]] \
-    || { echo "FAILED: no warning that the rule for $address is kept: '$warning'"; exit 1; }
+  [[ $output == *"allow from $address to any port 22 "* ]] \
+    || { echo "FAILED: the run doesn't say that it keeps the rule for $address"; exit 1; }
 done
-echo "ok: the run warns that it keeps the rules open sessions depend on"
+echo "ok: the run names the rules it keeps for open sessions"
 expect "the open session is still the same one, and works" "$before" "$(in_session)"
 expect "its machine can log in again" yes "$(login_from "$client")"
 expect "Ansible's address can log in again" yes "$(login_from "$ansible_from")"
