@@ -1,12 +1,19 @@
 # shellcheck shell=bash
 # Sourced first by every script that changes the machine it runs on:
 #   . "$(dirname "$0")/lib.sh"
-# Refuses to run anywhere but on a GitHub-hosted runner, moves to the repo root
+# Refuses to run anywhere but on a throwaway CI machine (a GitHub-hosted runner, or
+# a VM of the CircleCI trial, .circleci/config.yml), moves to the repo root
 # and points Ansible at the test target. The runner is the server ("homeserver")
 # and also the control node, in place of WSL.
 
-if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] \
-  || [ "$(id -un)" != runner ]; then
+throwaway() {
+  case $(id -un) in
+    runner) [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] ;;
+    circleci) [ "${CIRCLECI:-}" = true ] && [ "${CIRCLECI_TRIAL_VM:-}" = ubuntu-2604 ] ;;
+    *) false ;;
+  esac
+}
+if ! throwaway; then
   echo "$0 reconfigures the machine it runs on, so it runs only in CI." >&2
   exit 1
 fi
@@ -14,7 +21,7 @@ fi
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 # Throwaway secrets, and the log and results of each playbook run.
-export TARGET_STATE=$RUNNER_TEMP/homeserver
+export TARGET_STATE=${RUNNER_TEMP:-$HOME/ci-temp}/homeserver
 mkdir -p "$TARGET_STATE"
 
 # The server's address on the test LAN. inventory/ci.yml has it too.

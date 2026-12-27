@@ -53,7 +53,7 @@ for iptables in iptables ip6tables; do
     sudo "$iptables" --table "$table" --delete-chain
   done
 done
-sudo ip link delete docker0
+[ ! -e /sys/class/net/docker0 ] || sudo ip link delete docker0
 sudo sysctl --quiet --write net.ipv4.ip_forward=0
 # Packages from PostgreSQL's own apt repository, without that repository: apt then
 # won't download Ubuntu's older psql and libpq, as the database role does. With

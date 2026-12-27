@@ -14,4 +14,4 @@ incus storage volume show default garage-data
 curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}\n' http://10.77.0.10:3900/
 ls -l /var/cache/homeserver
 # The control node's side.
-ls -l /home/runner/.local/bin/aws /home/runner/.aws
+ls -l "/home/$SUDO_USER/.local/bin/aws" "/home/$SUDO_USER/.aws"

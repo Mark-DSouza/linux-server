@@ -10,5 +10,5 @@ incus exec db -- systemctl status --no-pager --lines=30 'postgresql@*'
 incus exec db -- sh -c 'tail -n 100 /var/log/postgresql/*.log' | sed -E "s/(password) '.*/\1 HIDDEN/I"
 incus exec db -- runuser -u postgres -- psql -Xc '\du' -c '\l'
 # The control node's side.
-sudo -H -u runner /home/runner/.local/bin/psql --version
+sudo -H -u "$SUDO_USER" "/home/$SUDO_USER/.local/bin/psql" --version
 apt-cache policy libpq5 postgresql-client-18

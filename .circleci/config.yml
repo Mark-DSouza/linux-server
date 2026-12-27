@@ -1,0 +1,64 @@
+# A trial, on this branch only: can a CircleCI VM stand in for homeserver, as the
+# GitHub runner does? It gets no secrets: tests/target/prepare makes throwaway ones.
+version: 2.1
+
+jobs:
+  e2e:
+    machine:
+      image: ubuntu-2604:2026.12.1
+    resource_class: medium   # 10 credits a minute; medium.gen2 costs 18
+    environment:
+      # tests/target/lib.sh asks for this, so that being a CircleCI job isn't enough.
+      CIRCLECI_TRIAL_VM: ubuntu-2604
+    steps:
+      - checkout
+      - run:
+          name: What this VM is
+          command: |
+            set +e
+            . /etc/os-release; echo "$PRETTY_NAME"; uname -r; id; nproc; free -m; df -h /
+            systemd-detect-virt; systemctl is-system-running; systemctl --failed --no-pager
+            sudo -n true && echo "sudo without a password"
+            for module in zram btrfs nf_tables veth; do
+              sudo modprobe "$module" && echo "module $module: ok"
+            done
+            for tool in python3.12 python3 jq sshpass ufw zramctl mkfs.btrfs docker; do
+              echo "$tool: $(command -v "$tool" || echo missing)"
+            done
+            python3 --version; swapon --show; ip -brief address; sudo ss -tlnp
+            sudo iptables -S; ls -l /etc/ssh/sshd_config.d ~/.ssh
+            # Names only. For a guard that can tell this VM from a self-hosted machine.
+            env | cut -d= -f1 | grep -E '^(CIRCLE|CI$|RUNNER)' | sort
+      - run:
+          name: Install what a GitHub runner has
+          command: |
+            sudo apt-get -o DPkg::Lock::Timeout=300 -qq update
+            sudo apt-get -o DPkg::Lock::Timeout=300 -qq install --yes jq sshpass python3-venv
+      - run:
+          name: Install the test tools
+          command: |
+            bin=$(tests/setup)
+            echo "export PATH=$bin:\$PATH" >>"$BASH_ENV"
+      - run:
+          name: Turn this VM into a throwaway homeserver
+          command: tests/target/prepare && tests/target/space
+      - run:
+          name: tests/e2e/site
+          no_output_timeout: 15m
+          command: timeout --kill-after=30s 40m tests/e2e/site
+      - run:
+          name: Diagnose
+          when: on_fail
+          command: tests/target/diagnose
+      - run:
+          name: Disk and memory left
+          when: always
+          command: tests/target/space
+
+workflows:
+  trial:
+    jobs:
+      - e2e:
+          filters:
+            branches:
+              only: trial/circleci

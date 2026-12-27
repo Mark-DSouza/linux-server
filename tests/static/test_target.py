@@ -9,6 +9,10 @@ from conftest import CI, TESTS
 
 # --- Only in CI
 
+NOT_GITHUB = {"GITHUB_ACTIONS": "", "RUNNER_ENVIRONMENT": ""}
+CIRCLECI = {"CIRCLECI": "true", "CIRCLECI_TRIAL_VM": "ubuntu-2604"}
+
+
 @pytest.fixture
 def guard(run, fake, tmp_path):
     """Source tests/target/lib.sh as this user, in this environment."""
@@ -27,8 +31,19 @@ def test_a_script_runs_on_a_ci_runner(guard):
     assert "changing the machine" in result.stdout
 
 
+def test_a_script_runs_on_a_circleci_vm(guard):
+    result = guard("circleci", NOT_GITHUB | CIRCLECI)
+    assert result.returncode == 0, result.stdout
+    assert "changing the machine" in result.stdout
+
+
 @pytest.mark.parametrize(("user", "env"), [
     ("mark", {"GITHUB_ACTIONS": "", "RUNNER_ENVIRONMENT": ""}),
+    ("mark", NOT_GITHUB | CIRCLECI),
+    ("runner", NOT_GITHUB | CIRCLECI),
+    ("circleci", CI),
+    ("circleci", NOT_GITHUB | CIRCLECI | {"CIRCLECI": ""}),
+    ("circleci", NOT_GITHUB | CIRCLECI | {"CIRCLECI_TRIAL_VM": ""}),
     ("mark", CI),
     ("runner", {**CI, "RUNNER_ENVIRONMENT": "self-hosted"}),
     ("runner", {**CI, "GITHUB_ACTIONS": ""}),

@@ -24,4 +24,4 @@ for instance in $(incus list --format=csv --columns=n); do
   incus exec "$instance" -- journalctl --no-pager --lines=200
 done
 # The control node's side.
-sudo -H -u runner /home/runner/.local/bin/incus remote list
+sudo -H -u "$SUDO_USER" "/home/$SUDO_USER/.local/bin/incus" remote list
