@@ -55,6 +55,11 @@ for iptables in iptables ip6tables; do
 done
 sudo ip link delete docker0
 sudo sysctl --quiet --write net.ipv4.ip_forward=0
+# Packages from PostgreSQL's own apt repository, without that repository: apt then
+# won't download Ubuntu's older psql and libpq, as the database role does. With
+# this it does, and leaves the installed packages alone.
+printf '%s\n' 'Package: libpq5 postgresql-client-18' 'Pin: release o=Ubuntu' 'Pin-Priority: 1001' \
+  | sudo tee /etc/apt/preferences.d/ci-psql >/dev/null
 
 # --- What the Ubuntu installer leaves behind. mark isn't in the sudo group yet,
 # so that the base role has to see to it.
