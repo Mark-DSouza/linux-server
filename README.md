@@ -117,6 +117,8 @@ The static checks lint the Ansible code, YAML, shell, Python and GitHub workflow
 
 GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
 
+CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and the checks a runner can't pass are listed in `tests/target/skipped-checks`. These scripts refuse to run outside CI.
+
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **Add a CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
 - **Pinned tools:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file) and others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
@@ -165,7 +167,7 @@ LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansibl
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (default `false`). Set it to `true` once the new battery is fitted (charge limit ~60%), then run `ansible-playbook site.yml --tags battery`. | `battery` |
 
-Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`.
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
 
 ## Incus (EC2)
 
