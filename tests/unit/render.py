@@ -149,6 +149,8 @@ class Renderer:
 
     def _run(self, settings=None):
         """The result of each task, by name. If two plays use a role, the last one counts."""
+        # Local, because loading the real connection plugin of `db` needs the incus client.
+        variables = {"ansible_connection": "local"} | FOUND_ON_SERVER | (settings or {})
         env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
         env |= {
             "HOME": str(self.root / "home"),
@@ -157,7 +159,7 @@ class Renderer:
             "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json",
         }
         run = subprocess.run(
-            ["ansible-playbook", "-i", "inventory", "site.yml", "-e", json.dumps(FOUND_ON_SERVER | (settings or {}))],
+            ["ansible-playbook", "-i", "inventory", "site.yml", "-e", json.dumps(variables)],
             cwd=self.root, env=env, text=True, check=False, capture_output=True,
         )
         assert run.returncode == 0, run.stdout + run.stderr

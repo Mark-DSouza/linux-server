@@ -145,9 +145,10 @@ def test_sshd_accepts_its_settings(rendered, tool):
     result = run(tool("sshd"), "-G", "-f", rendered)
     assert result.returncode == 0, result.stdout
     effective = dict(line.partition(" ")[::2] for line in result.stdout.splitlines())
-    # sshd prints the old name of prohibit-password.
-    expected = SSHD | {"PermitRootLogin": "without-password"}
-    assert {name: effective[name.lower()] for name in expected} == expected
+    # Older versions print prohibit-password by its old name.
+    if effective["permitrootlogin"] == "without-password":
+        effective["permitrootlogin"] = "prohibit-password"
+    assert {name: effective[name.lower()] for name in SSHD} == SSHD
 
 
 @template("base/zram-generator.conf.j2")
