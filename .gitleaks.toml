@@ -1,0 +1,22 @@
+# Read by gitleaks (tests/checks/static/secrets): its own rules, plus the
+# credentials this repo handles that it doesn't know.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "tailscale-key"
+description = "Tailscale auth or API key"
+regex = '''\btskey-[a-z]+-[A-Za-z0-9]{8,}-[A-Za-z0-9]{16,}\b'''
+keywords = ["tskey-"]
+
+[[rules]]
+id = "garage-key-id"
+description = "Garage access key ID"
+regex = '''\bGK[0-9a-f]{24}\b'''
+keywords = ["GK"]
+
+[[rules]]
+id = "garage-secret"
+description = "Garage secret key or RPC secret"
+regex = '''(?i)secret[^\n]{0,20}[\s'"=:]([0-9a-f]{64})\b'''
+keywords = ["secret"]
