@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, for every layer that has pgBackRest in the
+# db container. Postgres itself is in the output of diagnose.d/database.
+incus exec db -- test -e /etc/pgbackrest/pgbackrest.conf 2>/dev/null || exit 0
+set -x
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main info
+incus exec db -- runuser -u postgres -- psql -Xxc 'select * from pg_stat_archiver' \
+  -c "select name, setting, pending_restart from pg_settings where name ~ '^archive|^wal_level'" \
+  -c 'select name, sourcefile, error from pg_file_settings where error is not null'
+incus exec db -- systemctl status --no-pager pgbackrest-backup.timer
+incus exec db -- journalctl --no-pager --lines=50 --unit=pgbackrest-backup.service
+incus exec db -- sh -c 'tail -n 50 /var/log/pgbackrest/*.log'
+incus exec db -- sh -c 'ls -l /var/lib/postgresql /var/lib/postgresql/*/main/pg_wal/archive_status | tail -n 40'
+incus exec db -- df --human-readable /var/lib/postgresql
+incus exec garage -- garage bucket info pgbackrest

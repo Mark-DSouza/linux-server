@@ -118,6 +118,16 @@ jobs:
           test: tests/integration/database
 
   # --- backup (#22)
+  backup:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-target
+        with:
+          test: tests/integration/backup
 
   # --- e2e (#23)
 
@@ -143,6 +153,7 @@ jobs:
       # --- database
       - database
       # --- backup
+      - backup
       # --- e2e
       # --- upgrade
     runs-on: ubuntu-26.04
