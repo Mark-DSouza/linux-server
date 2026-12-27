@@ -16,3 +16,10 @@ incus_client_trust_name: "wsl-{{ lookup('ansible.builtin.pipe', 'hostname') }}"
 # URL of the WSL client's remote: the inventory address (the Tailscale
 # MagicDNS name), so it works at home and away.
 incus_remote_url: "https://{{ ansible_host }}:{{ incus_https_port }}"
+
+# Restarting a service container for new settings (tasks/restart-container.yml),
+# in seconds. Its service gets the first; Postgres writes everything to disk when
+# it stops. After the second, a container whose shutdown hangs is stopped by
+# force. systemd gives each of its services 90 s.
+incus_service_stop_timeout: 600
+incus_container_stop_timeout: 120

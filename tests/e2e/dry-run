@@ -140,7 +140,7 @@ changed: Write the Incus preseed
 would run: Initialise Incus from the preseed
 would run: Make homeserver the WSL client's default remote
 would run: Set the memory limit, autostart and nesting (boot.autostart=true)
-would run: Restart the container for its new settings
+would run: Restart garage for its new settings
 changed: Write /etc/garage.toml
 changed: Restart garage
 would run: Create missing buckets
@@ -148,7 +148,7 @@ would run: Import new keys with their IDs and secrets from Vault
 would run: Grant missing permissions
 changed: Add the homeserver credentials to ~/.aws/credentials
 would run: Set the db container's config ({'key': 'limits.memory', 'value': '512MiB'})
-would run: Restart db for its new address or config
+would run: Restart db for its new settings
 would run: Make a download directory
 would run: Download the client packages
 would run: Unpack the client packages
