@@ -7,6 +7,6 @@ set -eu
 if [ "$(LC_ALL=C date +%a)" = {{ pgbackrest_full_day }} ]; then
   type=full
 else
-  type=diff
+  type="diff"
 fi
 exec pgbackrest --stanza={{ pgbackrest_stanza }} --type="$type" backup
