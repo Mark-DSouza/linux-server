@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The base role on a throwaway server: it applies, a second run changes nothing,
 # verify accepts it, and logins work as the README says. verify notices when sshd
-# hasn't loaded its config.
+# hasn't loaded its config. A run that fails still applies the settings it changed,
+# but never a broken sshd config.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -75,3 +76,61 @@ verify_ssh "after a restart it passes" restarted pass
 sudo rm "$dropin"
 verify_ssh "a config file that was removed without a reload fails" removed check_sshd_config_loaded
 sudo systemctl reload ssh
+
+# --- A run that fails still applies what it changed
+
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || { echo "FAILED: $1: wanted '$2', got '$3'"; exit 1; }
+  echo "ok: $1"
+}
+# What logind itself uses, not what its files say.
+lid() {
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch
+}
+# The server as an older version of the role left it: root may log in with a
+# password, and closing the lid suspends it. Both settings are in use.
+older_settings() {
+  sudo sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' /etc/ssh/sshd_config.d/00-homeserver.conf
+  sudo sed -i 's/^HandleLidSwitch=.*/HandleLidSwitch=suspend/' /etc/systemd/logind.conf.d/50-homeserver-lid.conf
+  sudo systemctl restart ssh
+  sudo systemctl reload systemd-logind
+  expect "before: root gets in with a password" root "$(by_password root)"
+  expect "before: logind suspends on the lid" 's "suspend"' "$(lid)"
+}
+# How a task or handler of a run ended.
+outcome() { awk -F'\t' -v name="$2" '$4 == name {print $1}' "$TARGET_STATE/$1.tsv"; }
+
+older_settings
+# A task after the SSH and lid settings fails: a template with an unknown setting.
+if playbook failing-task site.yml --tags base -e 'base_disk_warn_percent={{ no_such_setting }}'; then
+  echo "FAILED: the run succeeded although a task failed"
+  exit 1
+fi
+expect "the task failed" failed "$(outcome failing-task "Warn at login when a disk is nearly full")"
+expect "logind uses the new setting" 's "ignore"' "$(lid)"
+if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
+  echo "FAILED: sshd isn't on the new setting: root gets '$output'"
+  exit 1
+fi
+echo "ok: sshd uses the new setting"
+verify_ssh "verify agrees" after-failing-task pass
+
+# --- A broken sshd config is never loaded, also not by the flush after the failed check
+
+older_settings
+echo "NoSuchSetting yes" | sudo tee "$dropin" >/dev/null
+before="$(systemctl show ssh -p MainPID --value) $(reloads)"
+if playbook broken-sshd site.yml --tags base; then
+  echo "FAILED: the run succeeded although sshd's config is broken"
+  exit 1
+fi
+expect "the check rejected the config" failed "$(outcome broken-sshd "Check sshd configuration")"
+expect "sshd was not reloaded" skipped "$(outcome broken-sshd "Reload ssh service")"
+sudo journalctl --sync
+expect "sshd is the same process, without a reload" "$before" "$(systemctl show ssh -p MainPID --value) $(reloads)"
+expect "sshd still works, on its old settings" root "$(by_password root)"
+expect "the other handlers ran: logind uses the new setting" 's "ignore"' "$(lid)"
+
+sudo rm "$dropin"
+sudo systemctl reload ssh
+verify_ssh "without the broken file, a reload is enough" repaired pass

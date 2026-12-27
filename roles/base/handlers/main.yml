@@ -1,7 +1,9 @@
 # Both listen on "Reload sshd" and run in this order: a bad config fails the
-# check and the reload never happens.
+# check and the reload never happens. It needs the check's result for that,
+# because the handlers after a failed one still run (see site.yml).
 - name: Check sshd configuration
   ansible.builtin.command: sshd -t
+  register: base_sshd_check
   changed_when: false
   listen: Reload sshd
 
@@ -9,6 +11,9 @@
   ansible.builtin.systemd_service:
     name: ssh
     state: reloaded
+  when:
+    - base_sshd_check.rc | default(1) == 0
+    - base_sshd_check is not failed
   listen: Reload sshd
 
 # Restarting the unit in one go fails about one time in ten: just after the swap
@@ -49,13 +54,17 @@
     daemon_reload: true
 
 # Generate checks the merged config first; reload then applies the changed
-# networkd files without bouncing the Wi-Fi link.
+# networkd files without bouncing the Wi-Fi link, only if that went well.
 - name: Generate netplan config
   ansible.builtin.command: netplan generate
+  register: base_netplan_check
   changed_when: true
   listen: Apply netplan
 
 - name: Reload networkd
   ansible.builtin.command: networkctl reload
+  when:
+    - base_netplan_check.rc | default(1) == 0
+    - base_netplan_check is not failed
   changed_when: true
   listen: Apply netplan
