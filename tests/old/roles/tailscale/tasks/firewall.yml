@@ -1,0 +1,19 @@
+# Allow the tailnet in on the Tailscale interface (covers its IPv4 and IPv6
+# addresses), and route tailnet traffic to the advertised Incus subnet
+# (replies come back through conntrack). The LAN rules live in the base and
+# incus roles. Declarative: a port dropped from tailscale_ufw_ports is closed.
+- name: Tailscale firewall rules
+  ansible.builtin.import_role:
+    name: ufw_rules
+  vars:
+    ufw_rules_owner: tailscale
+    ufw_rules: >-
+      {%- set names = {'22': 'SSH', '8443': 'Incus API/UI'} -%}
+      {%- set out = [] -%}
+      {%- for port in tailscale_ufw_ports -%}
+        {%- set _ = out.append('allow in on ' ~ tailscale_interface ~ ' to any port ' ~ port ~ ' proto tcp'
+              ~ " comment 'tailscale: " ~ names.get(port | string, 'Port ' ~ port) ~ "'") -%}
+      {%- endfor -%}
+      {%- set _ = out.append('route allow in on ' ~ tailscale_interface ~ ' out on incusbr0'
+            ~ " comment 'tailscale: to Incus instances'") -%}
+      {{ out }}

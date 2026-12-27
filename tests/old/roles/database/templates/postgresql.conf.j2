@@ -1,0 +1,6 @@
+# {{ ansible_managed | default('Managed by Ansible') }} (roles/database)
+# Small-RAM settings for the {{ db_memory_limit }} db container. Other files
+# in conf.d (e.g. pgBackRest's) are read after this one.
+{% for key, value in db_settings.items() %}
+{{ key }} = {{ value }}
+{% endfor %}

@@ -1,0 +1,7 @@
+# Managed by Ansible (roles/base). Local edits will be overwritten.
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+# Needed so {{ admin_user }} can log in with a password from a device without the key.
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no

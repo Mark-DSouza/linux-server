@@ -1,0 +1,53 @@
+# Runs on the WSL control node as the current user (no sudo): `apt download`
+# fetches Ubuntu's psql and libpq for this release without installing them,
+# and they are unpacked under db_client_root. The wrapper points psql at the
+# unpacked libpq.
+
+- name: Check the WSL psql
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.command: "{{ db_client_bin }} --version"
+  register: db_client_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install a portable psql {{ db_client_version }} in WSL
+  delegate_to: localhost
+  run_once: true
+  when: >-
+    db_client_installed.rc != 0 or
+    ('(PostgreSQL) ' ~ db_client_version ~ '.') not in db_client_installed.stdout
+  block:
+    - name: Make a download directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: db_client_tmp
+
+    - name: Download the client packages
+      ansible.builtin.command:
+        argv: [apt-get, download, "postgresql-client-{{ db_client_version }}", libpq5]
+        chdir: "{{ db_client_tmp.path }}"
+      changed_when: true
+
+    - name: Unpack the client packages
+      ansible.builtin.shell: >-
+        rm -rf {{ db_client_root | quote }} && mkdir -p {{ db_client_root | quote }} &&
+        for deb in {{ db_client_tmp.path | quote }}/*.deb; do
+        dpkg-deb -x "$deb" {{ db_client_root | quote }}; done
+      changed_when: true
+
+    - name: Write the psql wrapper
+      ansible.builtin.copy:
+        dest: "{{ db_client_bin }}"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # Portable psql from Ubuntu's packages (managed by Ansible, roles/database).
+          LD_LIBRARY_PATH={{ db_client_root }}/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+            exec {{ db_client_root }}/usr/lib/postgresql/{{ db_client_version }}/bin/psql "$@"
+  always:
+    - name: Remove the download directory
+      ansible.builtin.file:
+        path: "{{ db_client_tmp.path }}"
+        state: absent
+      when: db_client_tmp.path is defined

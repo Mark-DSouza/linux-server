@@ -1,0 +1,84 @@
+# Runs on the server with the incus CLI. Only touches the garage container
+# and its volume.
+
+- name: Check the {{ garage_volume }} storage volume
+  ansible.builtin.command: incus storage volume show {{ garage_pool }} {{ garage_volume }}
+  register: garage_volume_show
+  changed_when: false
+  failed_when: false
+
+- name: Create the {{ garage_volume }} storage volume
+  ansible.builtin.command: incus storage volume create {{ garage_pool }} {{ garage_volume }}
+  when: garage_volume_show.rc != 0
+  changed_when: true
+
+- name: Check the {{ garage_instance }} container
+  ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
+  register: garage_instance_show
+  changed_when: false
+  failed_when: false
+
+- name: Create the {{ garage_instance }} container from {{ garage_image }}
+  ansible.builtin.command: >-
+    incus init {{ garage_image }} {{ garage_instance }}
+    {% for k, v in garage_instance_config.items() %}--config {{ k }}={{ v }} {% endfor %}
+    --device eth0,ipv4.address={{ garage_ipv4 }}
+  when: garage_instance_show.rc != 0
+  changed_when: true
+  timeout: 1800
+
+- name: Read the {{ garage_instance }} container's settings
+  ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
+  register: garage_instance_now
+  changed_when: false
+
+- name: Set the memory limit, autostart and nesting
+  vars:
+    current: "{{ (garage_instance_now.stdout | from_json).config }}"
+  ansible.builtin.command: incus config set {{ garage_instance }} {{ item.key }}={{ item.value }}
+  loop: "{{ garage_instance_config | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+  when: current[item.key] | default('') != item.value
+  register: garage_config_changed
+  changed_when: true
+
+- name: Give eth0 the fixed address {{ garage_ipv4 }}
+  vars:
+    eth0: "{{ (garage_instance_now.stdout | from_json).devices.eth0 | default({}) }}"
+  ansible.builtin.command: >-
+    incus config device {{ (eth0 | length > 0) | ternary('set', 'override') }}
+    {{ garage_instance }} eth0 ipv4.address={{ garage_ipv4 }}
+  when: eth0['ipv4.address'] | default('') != garage_ipv4
+  register: garage_eth0_changed
+  changed_when: true
+
+- name: Mount the {{ garage_volume }} volume at /var/lib/garage
+  vars:
+    data: "{{ (garage_instance_now.stdout | from_json).devices.data | default({}) }}"
+  ansible.builtin.command: >-
+    incus config device add {{ garage_instance }} data disk
+    pool={{ garage_pool }} source={{ garage_volume }} path=/var/lib/garage
+  when: >-
+    data != {'type': 'disk', 'pool': garage_pool, 'source': garage_volume, 'path': '/var/lib/garage'}
+  changed_when: true
+
+- name: Restart the container for its new settings
+  ansible.builtin.command: incus restart {{ garage_instance }}
+  when:
+    - garage_eth0_changed is changed or garage_config_changed is changed
+    - (garage_instance_now.stdout | from_json).status == 'Running'
+  changed_when: true
+
+- name: Start the {{ garage_instance }} container
+  ansible.builtin.command: incus start {{ garage_instance }}
+  when: (garage_instance_now.stdout | from_json).status != 'Running'
+  changed_when: true
+
+- name: Wait until the container is up and resolves names
+  ansible.builtin.command: incus exec {{ garage_instance }} -- getent hosts garagehq.deuxfleurs.fr
+  register: garage_container_dns
+  until: garage_container_dns.rc == 0
+  retries: 30
+  delay: 3
+  changed_when: false
