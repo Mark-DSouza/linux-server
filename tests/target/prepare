@@ -67,6 +67,10 @@ sudo ip -n lan-client address add 198.51.100.100/24 dev eth0
 sudo ip -n lan-client link set eth0 up
 sudo ip -n lan-client link set lo up
 
+# --- No real tailnet: `tailscale up` is faked, in every job, so a throwaway auth
+# key is never sent to Tailscale. The rest of the command is the package's own.
+sudo install -m 755 tests/target/fake/tailscale /usr/local/bin/tailscale
+
 # --- SSH as root with the control node's key, as after the README's bootstrap.
 ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
 sudo install -d -m 700 /root/.ssh
