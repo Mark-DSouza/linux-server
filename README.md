@@ -132,7 +132,9 @@ Run them after committing and before pushing (the secret scan reads commits). Th
 
 ### In CI
 
-GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded (one skip is allowed, see `upgrade`). It doesn't block merging.
+GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded. The one skip it accepts is an `upgrade` job with no version to start from. It doesn't block merging.
+
+A push takes about 20 minutes and uses about 70 of the account's 2,000 free minutes a month, because GitHub rounds each job up (measured in December 2026). That's enough for some 28 pushes. A newer push cancels the older run on the same branch.
 
 | Job | What it shows |
 |---|---|
@@ -145,9 +147,11 @@ GitHub Actions runs everything on every push, every Monday on `main` (to notice 
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
 | `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
-| `upgrade` | The previous version is applied, then this one on top, as on the laptop. Rows, objects and backups from before are still there. It starts from `main`, and on `main` from its previous commit. If that has no CI yet, the job skips the test and says so; `ci-ok` accepts a skip only after checking that itself. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
+
+The `upgrade` job starts from `main`, or on `main` from its previous commit (`tests/starting-version`). If that version is from before these tests existed, it can't be applied to a runner, so the job says so and skips. `ci-ok` checks that reason itself: once `main` has these tests, a skip is red.
 
 ### When a run fails
 

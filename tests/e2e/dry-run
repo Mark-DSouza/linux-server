@@ -18,7 +18,8 @@ in_db() { in_instance db "$@"; }
 # firewall rules, services, containers, and what's in Garage and Postgres.
 state() {
   local files=(-type f -printf '%p %C@\n') instance
-  sudo find /etc /root/.ssh /usr/local /usr/share/keyrings /var/cache/homeserver "${files[@]}" | sort
+  # Of /usr/local only what a server has: a runner also has SDKs there, a minute's worth of files.
+  sudo find /etc /root/.ssh /usr/local/{bin,sbin,etc} /usr/share/keyrings /var/cache/homeserver "${files[@]}" | sort
   find ~/.aws ~/.config ~/.local "${files[@]}" | sort
   sudo ufw show added
   sudo tailscale debug prefs | jq --compact-output .AdvertiseRoutes
