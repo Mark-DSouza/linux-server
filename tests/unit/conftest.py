@@ -42,7 +42,7 @@ def rendered(request, renderer):
     return renderer.template(request.node.get_closest_marker("template").args[0])
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def tool():
     """tool(name): the path of a system program that reads one of the configs.
 

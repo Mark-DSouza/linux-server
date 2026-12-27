@@ -127,8 +127,8 @@
     state: started
     enabled: true
 
-- name: Apply PostgreSQL settings
-  ansible.builtin.meta: flush_handlers
+- name: Settings
+  ansible.builtin.import_tasks: settings.yml
 
 - name: Create the declared roles
   become: true

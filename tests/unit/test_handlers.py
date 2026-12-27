@@ -17,12 +17,16 @@ from render import REPO
 
 # A task's settings that decide whether it runs and what its result means.
 KEPT = {"name", "listen", "register", "when", "changed_when", "failed_when"}
+# The handler that asks PostgreSQL what it doesn't use yet, and an answer.
+ASK = "Ask which settings PostgreSQL doesn't use yet"
+NEEDS_RESTART = "restart|10-homeserver.conf line 5: max_connections: setting could not be applied"
 
 # Checks and what may only happen after them: play in site.yml, role, notified name, check, guarded handler.
 GUARDS = {
     "sshd": (0, "base", "Reload sshd", "Check sshd configuration", "Reload ssh service"),
     "netplan": (0, "base", "Apply netplan", "Generate netplan config", "Reload networkd"),
     "postgres": (1, "database", "apply postgresql settings", "Check the PostgreSQL config", "Restart PostgreSQL"),
+    "postgres's answer": (1, "database", "apply postgresql settings", ASK, "Restart PostgreSQL"),
 }
 
 
@@ -30,11 +34,13 @@ GUARDS = {
 def handlers(tmp_path):
     """Run a play whose handlers were notified; returns the outcome of each handler that was reached."""
 
-    def handlers(play, role, notify, *, failing=(), missing=(), flush=False, task_fails=False):
+    def handlers(play, role, notify, *, failing=(), missing=(), flush=False, task_fails=False,
+                 answer=NEEDS_RESTART):
         real = yaml.safe_load((REPO / "site.yml").read_text())[play]
         fakes = [
             {key: value for key, value in handler.items() if key in KEPT}
-            | {"ansible.builtin.command": "/bin/false" if handler["name"] in failing else "true"}
+            | {"ansible.builtin.command": "/bin/false" if handler["name"] in failing
+               else {"argv": ["echo", answer if handler["name"] == ASK else ""]}}
             for handler in yaml.safe_load((REPO / f"roles/{role}/handlers/main.yml").read_text())
             if handler["name"] not in missing
         ]
@@ -61,7 +67,7 @@ def handlers(tmp_path):
             cwd=tmp_path, env=env, text=True, check=False, capture_output=True,
         )
         # The run itself must still end as failed.
-        assert run.returncode == (2 if failing or task_fails else 0), run.stdout + run.stderr
+        assert run.returncode == (2 if failing or task_fails or "invalid" in answer else 0), run.stdout + run.stderr
         names = {fake["name"] for fake in fakes}
         [results] = json.loads(run.stdout)["plays"]
         return {
@@ -84,6 +90,7 @@ def test_pending_handlers_run_after_a_task_fails(handlers, guard):
     ("sshd", {"flush": True}),
     ("netplan", {"flush": True}),
     ("postgres", {"flush": True}),
+    ("postgres's answer", {"flush": True}),
     ("sshd", {"task_fails": True}),
     ("sshd", {}),
 ], ids=str)
@@ -106,3 +113,22 @@ def test_handlers_after_a_failed_one_still_run(handlers, failing, flush):
     outcome = handlers(0, "base", ["Reload sshd", "Restart zram swap", "Reload logind"], failing=[failing], flush=flush)
     assert outcome[failing] == "failed"
     assert outcome["Reload logind"] == "ran"
+
+
+@pytest.mark.parametrize(("answer", "reload", "restart"), [
+    ("", "ran", "skipped"),
+    ("reload|10-homeserver.conf changed", "ran", "skipped"),
+    (NEEDS_RESTART, "skipped", "ran"),
+    (f"reload|10-homeserver.conf changed\n{NEEDS_RESTART}", "skipped", "ran"),
+    (f"{NEEDS_RESTART}\ninvalid|pg_hba.conf line 9: invalid CIDR mask", "skipped", "skipped"),
+], ids=["nothing", "a reload", "a restart", "both", "an invalid line"])
+def test_postgres_is_restarted_only_when_a_setting_needs_it(handlers, answer, reload, restart):
+    outcome = handlers(1, "database", ["apply postgresql settings"], answer=answer, flush=True)
+    assert outcome["Reload PostgreSQL"] == reload
+    assert outcome["Restart PostgreSQL"] == restart
+
+
+def test_a_rejected_config_is_not_reloaded_either(handlers):
+    outcome = handlers(1, "database", ["apply postgresql settings"], failing=["Check the PostgreSQL config"],
+                       answer="reload|10-homeserver.conf changed", flush=True)
+    assert outcome["Reload PostgreSQL"] == "skipped"

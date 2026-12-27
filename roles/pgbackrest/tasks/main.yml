@@ -69,17 +69,11 @@
     mode: "0644"
   notify: apply postgresql settings
 
-# Also catches a restart that a failed earlier run never got to.
-- name: Check that PostgreSQL runs with archive_mode on
-  become: true
-  become_user: postgres
-  ansible.builtin.command: psql -XAtc 'show archive_mode'
-  register: pgbackrest_archive_mode
-  changed_when: pgbackrest_archive_mode.stdout | trim != pgbackrest_pg_settings.archive_mode
-  notify: apply postgresql settings
-
+# archive_mode only changes on a restart.
 - name: Apply the archiving settings
-  ansible.builtin.meta: flush_handlers
+  ansible.builtin.import_role:
+    name: database
+    tasks_from: settings.yml
 
 - name: Read the stanza's state in the repository
   become: true
