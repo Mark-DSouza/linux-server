@@ -834,6 +834,17 @@
         db_data_disks | length != 1 or
         check_db_data_on_volume.stdout != db_data_disks[0].path
 
+    # An interrupted rebuild could leave the real data there, with Postgres
+    # serving an empty cluster. Applying the role finishes it or says what to do.
+    - name: "database: no main.adopt is left behind by an interrupted rebuild"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} --
+        find {{ db_data_path | default('/var/lib/postgresql') }} -mindepth 2 -maxdepth 2 -name main.adopt
+      register: check_db_no_cluster_set_aside
+      changed_when: false
+      failed_when: check_db_no_cluster_set_aside.rc != 0 or check_db_no_cluster_set_aside.stdout != ''
+
     # Through the Tailscale subnet route, as a client app would connect.
     - name: "database: WSL connects with psql to each declared database as its owner and writes to it"
       delegate_to: localhost

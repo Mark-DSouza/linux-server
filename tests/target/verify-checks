@@ -74,6 +74,7 @@ check_garage_admin_closed
 check_db_container
 check_db_fixed_address
 check_db_data_on_volume
+check_db_no_cluster_set_aside
 check_db_psql_from_wsl
 check_db_roles_log_in
 check_db_wrong_password_refused

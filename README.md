@@ -353,9 +353,11 @@ incus delete --force db
 ansible-playbook site.yml --tags database
 ```
 
-The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data. CI's `database` job does this rebuild on every push and checks that the rows are still there.
+The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config for it and applies its settings; roles and databases are already there. The data is never moved, so an interrupted rebuild is safe: run the playbook again. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data. CI's `database` job does this rebuild on every push, also interrupts it at every step, and checks that the rows are still there.
 
-`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
+Until December 2026 the role set the data aside in `main.adopt` during a rebuild. If one is still there, `verify` fails. The role puts it back if `main` is gone. If both exist, it stops, changes nothing, and says how to find out which one has your data.
+
+`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), checks the container's limit, autostart, address and data volume, and checks that no `main.adopt` is left behind.
 
 ## Backups and restore (pgBackRest)
 

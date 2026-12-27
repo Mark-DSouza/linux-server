@@ -1,13 +1,27 @@
 #!/usr/bin/env bash
 # The database role on a throwaway server, on top of base and incus and without
 # Garage, so without pgBackRest: it applies, a second run changes nothing, verify
-# accepts it, and the rows survive deleting and rebuilding the container.
+# accepts it, and the rows survive deleting and rebuilding the container, also when
+# a rebuild is interrupted.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
 fail() { echo "$*"; exit 1; }
 in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
 cluster_id() { in_db runuser -u postgres -- psql -XAtc "select system_identifier from pg_control_system()"; }
+# The rows and the cluster are the ones from before the first rebuild.
+expect_rows() {
+  local rows
+  rows=$(tests/target/psql app -c "select count(*), sum(n) from rebuild_test")
+  [ "$rows" = "1000|500500" ] || fail "Not so: $1. The 1000 rows are: $rows"
+  [ "$(cluster_id)" = "$cluster" ] || fail "Not so: $1. It's another cluster"
+  echo "ok: $1"
+}
+# Everything a new container gets for the cluster outside the volume.
+cluster_config() {
+  in_db sh -c 'cd /etc/postgresql && find . -printf "%p %y %m %u:%g\n" | sort && find . -type f | sort | xargs tail -n +1
+    cat /etc/apt/apt.conf.d/02autoremove-postgresql; systemctl show --property=Wants postgresql.service'
+}
 
 tests/target/packaged-incus-client
 tests/target/apply --twice --skip pgbackrest base,incus,database
@@ -16,14 +30,93 @@ tests/target/verify --skip pgbackrest database
 tests/target/psql app -c "create table rebuild_test (n integer primary key)" \
   -c "insert into rebuild_test select generate_series(1, 1000)"
 cluster=$(cluster_id)
+cluster_config >"$TARGET_STATE/first-config"
 
 ~/.local/bin/incus delete --force homeserver:db
 tests/target/apply --skip pgbackrest database
 
-rows=$(tests/target/psql app -c "select count(*), sum(n) from rebuild_test")
-[ "$rows" = "1000|500500" ] || fail "After the rebuild the 1000 rows are: $rows"
-[ "$(cluster_id)" = "$cluster" ] || fail "The rebuilt container has another cluster"
-echo "ok: the rebuilt container adopted the cluster, with the rows written before"
+expect_rows "the rebuilt container adopted the cluster, with the rows written before"
+cluster_config | diff "$TARGET_STATE/first-config" - || fail "The rebuilt container's config is different"
+echo "ok: the rebuilt container has the same config as the first one"
+tests/target/verify --skip pgbackrest database
+
+# --- An interrupted rebuild. Without its config, this container is like a new one.
+~/.local/bin/incus file push --quiet roles/database/files/cluster.sh homeserver:db/root/cluster.sh
+in_db bash -s <<'END' || fail "An interrupted rebuild is not finished by the next run"
+set -euo pipefail
+data=/var/lib/postgresql
+conf=/etc/postgresql/18/main
+files() { (cd "$1" && find . -printf '%p %y %m %u:%g\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+fail() { echo "$*"; cat /root/log; exit 1; }
+# A new log each time: a killed run's pg_createcluster can still write to its own.
+adopt() { rm -rf "$conf" /root/log; "$@" bash /root/cluster.sh 18 "$data" </dev/null >/root/log 2>&1; }
+check() { # <when it was interrupted>
+  files "$data" | cmp - /root/data || fail "The data changed: $1"
+  [ ! -e "$conf" ] || files "$conf" | cmp - /root/conf || fail "The config is incomplete: $1"
+  adopt env || fail "The next run fails: $1"
+  [ "$(tail -n 1 /root/log)" = adopted ] || fail "The next run doesn't adopt the cluster: $1"
+  files "$data" | cmp - /root/data || fail "The next run changed the data: $1"
+  files "$conf" | cmp - /root/conf || fail "The next run made another config: $1"
+}
+
+systemctl stop postgresql@18-main
+files "$data" >/root/data
+options=/etc/postgresql-common/createcluster.d/99-test.conf
+echo "initdb_options = '--no-sync'" >"$options" # it runs about 50 times
+adopt env || fail "It can't be adopted"
+files "$conf" >/root/conf
+
+# Just before each command of the script.
+echo "trap 'printf . >>/root/count; read -r n </root/count || [ \${#n} -ne \$CUT ] || kill -KILL 0' DEBUG" >/root/cut-off
+cut=1
+while rm -f /root/count; ! adopt env BASH_ENV=/root/cut-off CUT=$cut setsid --wait; do
+  check "before command $cut"
+  cut=$((cut + 1))
+done
+[ "$cut" -gt 10 ] || fail "It was interrupted only $((cut - 1)) times"
+echo "ok: interrupted before each of its $((cut - 1)) commands, the next run finishes a rebuild"
+
+# During initdb: everything at once, as in a power cut, or only the script, while
+# its pg_createcluster goes on. And when initdb fails: pg_createcluster then
+# deletes what it made.
+for seconds in 0.2 0.5; do
+  if adopt setsid --wait bash -c "(sleep $seconds; kill -KILL 0) & \"\$@\"" _; then fail "It ends within $seconds s"; fi
+  check "everything after $seconds s"
+  if adopt bash -c "\"\$@\" & sleep $seconds; kill -KILL \$!; wait \$!" _; then fail "It ends within $seconds s"; fi
+  check "only the script after $seconds s"
+done
+echo "initdb_options = '--no-such-option'" >"$options"
+if adopt env; then fail "It succeeds without initdb"; fi
+rm "$options"
+check "initdb failed"
+echo "ok: the same when it is interrupted during initdb, or initdb fails"
+END
+
+# --- What the role could leave behind until December 2026: the data in main.adopt.
+in_db mv /var/lib/postgresql/18/main /var/lib/postgresql/18/main.adopt
+tests/target/apply --skip pgbackrest database
+expect_rows "data that was set aside in main.adopt goes back"
+
+# The same, but with a new cluster in main that is already in use.
+in_db sh -c 'set -e; systemctl stop postgresql@18-main; cd /var/lib/postgresql/18; mv main main.adopt
+  rm -r /etc/postgresql/18/main; pg_createcluster 18 main; systemctl start postgresql@18-main
+  runuser -u postgres -- createdb written_since; find main.adopt -type f -exec sha256sum {} + | sort >/root/set-aside'
+if tests/target/apply --skip pgbackrest database; then fail "The role chooses between two clusters"; fi
+for dir in main main.adopt; do
+  grep -qF "/var/lib/postgresql/18/$dir : " "$TARGET_STATE/apply.log" || fail "The error doesn't name $dir"
+done
+[ "$(in_db runuser -u postgres -- psql -XAt -d written_since -c "select 'kept'")" = kept ] || fail "The newer cluster is gone"
+in_db sh -c 'cd /var/lib/postgresql/18; find main.adopt -type f -exec sha256sum {} + | sort | cmp - /root/set-aside' \
+  || fail "The older cluster changed"
+echo "ok: with two clusters the role stops, names both and keeps both"
+if tests/target/verify --skip pgbackrest database; then fail "Verify accepts a main.adopt"; fi
+grep -qP '^failed\t.*\tcheck_db_no_cluster_set_aside\t' "$TARGET_STATE/verify.tsv" || fail "Verify doesn't see main.adopt"
+
+# What the error says to do.
+in_db sh -c 'set -e; systemctl stop postgresql@18-main; cd /var/lib/postgresql/18; mv main main.other; mv main.adopt main'
+tests/target/apply --twice --skip pgbackrest database
+expect_rows "after following the error's steps the original cluster is back"
+in_db rm -r /var/lib/postgresql/18/main.other
 tests/target/verify --skip pgbackrest database
 
 # Diagnosis prints these after a failure, so they must not hold a password.
