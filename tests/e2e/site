@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# The whole system, built from scratch on a throwaway server: site.yml applies in
+# one run, a second run changes nothing, and verify accepts it. Only joining the
+# tailnet is faked. Then some things are broken on purpose, and verify has to
+# notice each one: it fails on exactly the checks for that breakage.
+#
+# After undoing a breakage, verify has to pass again. The next breakage's verify
+# shows that too, because it allows no failures but its own. The last one is
+# followed by a verify that passes completely.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "FAILED: $*"; exit 1; }
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
+  echo "ok: $1"
+}
+verify_fails() { tests/target/verify --fails "$(IFS=,; echo "$*")" all; }
+in_instance() { ~/.local/bin/incus exec "homeserver:$1" -- "${@:2}"; }
+
+tests/target/apply --twice all
+tests/target/verify all
+
+echo "--- Broken: root may log in with a password"
+
+# A real login from the home network. The runner's root has no password at first,
+# which would refuse it whatever sshd says.
+password=$(openssl rand -hex 16)
+echo "$password" >"$TARGET_STATE/password"
+echo "root:$password" | sudo chpasswd
+root_by_password() {
+  tests/target/from-lan sshpass -f "$TARGET_STATE/password" ssh -o ConnectTimeout=15 -o ConnectionAttempts=3 \
+    -o NumberOfPasswordPrompts=1 -o PubkeyAuthentication=no -o PreferredAuthentications=password "root@$TARGET_ADDRESS" id -un
+}
+# Which sshd runs, and how often it has read its config again.
+sshd_state() {
+  sudo journalctl --sync
+  systemctl show ssh -p MainPID --value
+  sudo journalctl -q -o cat _SYSTEMD_UNIT=ssh.service 'MESSAGE=Received SIGHUP; restarting.' | wc -l
+}
+
+sudo sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' /etc/ssh/sshd_config.d/00-homeserver.conf
+sudo systemctl reload ssh
+expect "root gets in with a password" root "$(root_by_password)"
+verify_fails check_root_password_disabled_in_sshd
+
+# Applying site.yml corrects the setting, but another file has an error, so sshd
+# must not load it. The reload is pending until a role applies pending changes
+# halfway (a flush), and garage is the first to do that.
+broken=/etc/ssh/sshd_config.d/50-test.conf
+echo "NoSuchSetting yes" | sudo tee "$broken" >/dev/null
+before=$(sshd_state)
+if playbook broken-sshd site.yml; then fail "The run succeeded although sshd's config is broken"; fi
+outcome() { awk -F'\t' -v name="$1" '$4 == name {print $1}' "$TARGET_STATE/broken-sshd.tsv"; }
+expect "the run corrected the setting" changed \
+  "$(outcome "Configure sshd (root by key only, password login for others)")"
+expect "sshd's config was rejected" failed "$(outcome "Check sshd configuration")"
+flushed_by=$(sed -n '/^RUNNING HANDLER \[base : Check sshd configuration\]/q; s/^TASK \[\([a-z_]*\) : .*/\1/p' \
+  "$TARGET_STATE/broken-sshd.log" | tail -n 1)
+expect "that was in the garage role's own flush" garage "$flushed_by"
+expect "the run stopped there" "" "$(outcome "Wait for Garage to be healthy")"
+expect "the reload was skipped" skipped "$(outcome "Reload ssh service")"
+expect "sshd is the same process, and has loaded nothing" "$before" "$(sshd_state)"
+expect "sshd still works, on its old settings" root "$(root_by_password)"
+
+# With the error gone, sshd can load the corrected setting.
+sudo rm "$broken"
+sudo systemctl reload ssh
+if output=$(root_by_password 2>&1) || [[ $output != *"Permission denied"* ]]; then
+  fail "root was not refused with the right password: $output"
+fi
+echo "ok: root is refused with the right password again"
+
+echo "--- Broken: a ufw rule that no role declares"
+sudo ufw allow 8099/tcp
+verify_fails check_ufw_rules_all_declared
+sudo ufw delete allow 8099/tcp
+
+echo "--- Broken: Garage is stopped"
+in_instance garage systemctl stop garage
+# The service, everything that uses S3, and the backups, which are stored there.
+verify_fails check_garage_service check_garage_buckets check_garage_s3_round_trip check_garage_pgbackrest_key \
+  check_garage_s3_from_incus_network check_pgbackrest_archiving_healthy check_pgbackrest_backup_in_garage \
+  check_pgbackrest_point_in_time_restore
+in_instance garage systemctl start garage
+
+echo "--- Broken: the nightly backup timer is disabled"
+in_instance db systemctl disable --now pgbackrest-backup.timer
+verify_fails check_pgbackrest_timer_active
+in_instance db systemctl enable --now pgbackrest-backup.timer
+
+echo "--- Everything is undone"
+tests/target/verify all
