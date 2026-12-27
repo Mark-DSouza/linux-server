@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose.
+set -x
+date
+systemctl list-timers --all --no-pager 'homeserver-ufw-rollback*'
+journalctl --no-pager --unit='homeserver-ufw-rollback*'
+ss -tno '( sport = :22 )'
+ip -n lan-client address
+journalctl --no-pager --dmesg --grep='UFW BLOCK' --lines=20
