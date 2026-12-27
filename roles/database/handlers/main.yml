@@ -1,5 +1,87 @@
-# shared_buffers and friends need a restart, not a reload.
+# Changed Postgres settings, those of the pgbackrest role included. All of these
+# run for "apply postgresql settings". Postgres refuses to start with a bad value,
+# so nothing is applied until the whole config is accepted: a mistake then fails
+# the run and leaves the running server alone. Reloading and restarting need the
+# results of both checks, because the handlers after a failed one still run (see
+# site.yml).
+
+# Parses the config as the server would at start, and fails on any bad value. It
+# doesn't notice good values that Postgres refuses together, such as archive_mode
+# on with wal_level minimal.
+- name: Check the PostgreSQL config
+  become: true
+  become_user: postgres
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/postgresql/{{ db_pg_version }}/bin/postgres
+      - -D
+      - "{{ db_data_path }}/{{ db_pg_version }}/main"
+      - -c
+      - config_file=/etc/postgresql/{{ db_pg_version }}/main/postgresql.conf
+      - -C
+      - config_file
+  register: db_config_check
+  changed_when: false
+  listen: apply postgresql settings
+
+# Fails on a line of pg_hba.conf that Postgres can't use, which the check above
+# doesn't look at.
+- name: Ask which settings PostgreSQL doesn't use yet
+  become: true
+  become_user: postgres
+  ansible.builtin.command:
+    argv: [psql, -XAtq, -v, ON_ERROR_STOP=1]
+    stdin: "{{ lookup('ansible.builtin.file', 'unused-settings.sql') }}"
+  register: db_settings_to_apply
+  changed_when: false
+  failed_when: >-
+    db_settings_to_apply.rc != 0 or
+    db_settings_to_apply.stdout_lines | select('match', 'invalid[|]') | list | length > 0
+  when:
+    - db_config_check.rc | default(1) == 0
+    - db_config_check is not failed
+  listen: apply postgresql settings
+
+# Also when the answer is empty: it misses a file that was written within a second
+# of the last load.
+- name: Reload PostgreSQL
+  ansible.builtin.systemd_service:
+    name: postgresql@{{ db_pg_version }}-main
+    state: reloaded
+  when:
+    - not ansible_check_mode
+    - db_config_check.rc | default(1) == 0
+    - db_config_check is not failed
+    - db_settings_to_apply.rc | default(1) == 0
+    - db_settings_to_apply is not failed
+    - db_settings_to_apply.stdout_lines | select('match', 'restart[|]') | list | length == 0
+  listen: apply postgresql settings
+
 - name: Restart PostgreSQL
   ansible.builtin.systemd_service:
     name: postgresql@{{ db_pg_version }}-main
     state: restarted
+  when:
+    - db_config_check.rc | default(1) == 0
+    - db_config_check is not failed
+    - db_settings_to_apply.rc | default(1) == 0
+    - db_settings_to_apply is not failed
+    - db_settings_to_apply.stdout_lines | select('match', 'restart[|]') | list | length > 0
+  listen: apply postgresql settings
+
+# A dry run doesn't write the new settings, so it can't ask Postgres about them.
+- name: Reload PostgreSQL, or restart it if a changed setting needs that (dry run only)
+  ansible.builtin.debug:
+    msg: A dry run can't tell which. A changed setting with `context` postmaster in pg_settings needs a restart.
+  changed_when: true
+  when: ansible_check_mode
+  listen: apply postgresql settings
+
+- name: Wait for PostgreSQL to accept connections
+  ansible.builtin.command: pg_isready -q -h /var/run/postgresql -p {{ db_port }}
+  register: db_ready
+  until: db_ready.rc == 0
+  retries: 60
+  delay: 2
+  changed_when: false
+  listen: apply postgresql settings

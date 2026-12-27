@@ -1,0 +1,6 @@
+# Test tools that aren't on PyPI: static linux x86-64 binaries in a .tar.gz.
+# tests/setup downloads them and checks the sha256. Dependabot doesn't cover
+# these: take the new version's sha256 from the checksums file in its release.
+# name     version  sha256                                                            url ({v} is the version)
+actionlint 1.7.12   8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  https://github.com/rhysd/actionlint/releases/download/v{v}/actionlint_{v}_linux_amd64.tar.gz
+gitleaks   8.30.1   551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  https://github.com/gitleaks/gitleaks/releases/download/v{v}/gitleaks_{v}_linux_x64.tar.gz

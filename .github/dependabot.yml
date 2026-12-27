@@ -1,0 +1,21 @@
+# One PR a month for the Python tools (including Ansible) and one for the
+# GitHub Actions. Not covered: tests/tools.txt and the Garage version.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: monthly
+    groups:
+      python-tools:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]

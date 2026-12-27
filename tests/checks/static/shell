@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Shell linting: every file that starts with a sh or bash shebang. Scripts
+# made from templates (*.sh.j2) can only be linted once rendered.
+set -euo pipefail
+git grep --untracked -lzE '^#!.*\b(ba|da)?sh\b' -- ':!*.j2' | xargs -0 shellcheck

@@ -23,15 +23,17 @@
             suffix: awscli
           register: garage_awscli_tmp
 
+        # A dry run doesn't make the directory.
         - name: Download and unpack the AWS CLI v2 installer
           ansible.builtin.unarchive:
             src: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
             dest: "{{ garage_awscli_tmp.path }}"
             remote_src: true
+          when: garage_awscli_tmp.path is defined
 
         - name: Run the AWS CLI installer without sudo
           ansible.builtin.command: >-
-            {{ garage_awscli_tmp.path }}/aws/install
+            {{ garage_awscli_tmp.path | default('') }}/aws/install
             --install-dir {{ home }}/.local/aws-cli
             --bin-dir {{ garage_aws_cli | dirname }}
           changed_when: true

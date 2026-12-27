@@ -1,0 +1,17 @@
+name: Test tools
+description: Put the pinned tools (tests/requirements.txt, tests/tools.txt), including Ansible, on PATH.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      id: python
+      with:
+        python-version-file: .python-version
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/homeserver-tests
+        key: test-tools-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('tests/requirements.txt', 'tests/tools.txt', 'tests/setup') }}
+
+    - shell: bash
+      run: tests/setup >>"$GITHUB_PATH"

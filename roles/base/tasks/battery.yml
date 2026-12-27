@@ -5,6 +5,7 @@
   ansible.builtin.shell: ls -d /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode
   register: base_conservation_switch
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Set battery conservation mode at boot
@@ -18,12 +19,17 @@
     mode: "0644"
   when: base_conservation_switch.rc == 0
 
-- name: Set battery conservation mode now
-  ansible.builtin.shell: |
-    f={{ base_conservation_switch.stdout_lines[0] | quote }}
-    if [ "$(cat "$f")" != "{{ base_conservation_value }}" ]; then
-      echo {{ base_conservation_value }} > "$f" && echo changed
-    fi
-  register: base_conservation_set
-  changed_when: "'changed' in base_conservation_set.stdout"
+- name: Read battery conservation mode
+  ansible.builtin.command:
+    argv: [cat, "{{ base_conservation_switch.stdout_lines[0] }}"]
+  register: base_conservation_now
+  changed_when: false
+  check_mode: false
   when: base_conservation_switch.rc == 0
+
+- name: Set battery conservation mode now
+  ansible.builtin.shell: echo {{ base_conservation_value }} > {{ base_conservation_switch.stdout_lines[0] | quote }}
+  changed_when: true
+  when:
+    - base_conservation_switch.rc == 0
+    - base_conservation_now.stdout != base_conservation_value | string

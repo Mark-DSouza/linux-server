@@ -1,0 +1,10 @@
+# Python tools for the tests, and the Ansible version used everywhere (WSL, CI).
+# The `ansible` package includes the collections, so this pins them too.
+# After a change, rebuild the lock (requirements.txt) from this directory:
+#   pipx run --spec pip-tools==7.7.0 pip-compile --generate-hashes --strip-extras requirements.in
+ansible==14.7.0
+ansible-lint==26.11.1
+yamllint==1.38.0
+ruff==0.17.8
+shellcheck-py==0.12.0.1
+pytest==9.2.0

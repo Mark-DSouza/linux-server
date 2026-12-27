@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# A dry run (site.yml --check --diff) can be trusted. tests/e2e/site runs this on
+# its finished server, where:
+# - A dry run finds nothing to do, and changes nothing itself.
+# - With many settings changed, as an older version might have left them, it lists
+#   them all without failing and without printing a secret, and still changes
+#   nothing. Applying site.yml then does what the dry run said, and nothing else.
+# - With a new admin token for Garage, it says what it can't compare.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+incus() { ~/.local/bin/incus "$@"; }
+
+# What a dry run could have changed: files (by the time of any change to them),
+# firewall rules, services, containers, and what's in Garage and Postgres.
+state() {
+  local files=(-type f -printf '%p %C@\n') instance
+  # Of /usr/local only what a server has: a runner also has SDKs there, a minute's worth of files.
+  sudo find /etc /root/.ssh /usr/local/{bin,sbin,etc} /usr/share/keyrings /var/cache/homeserver "${files[@]}" | sort
+  find ~/.aws ~/.config ~/.local "${files[@]}" | sort
+  sudo ufw show added
+  sudo tailscale debug prefs | jq --compact-output .AdvertiseRoutes
+  incus remote list --format csv
+  systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
+    ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
+  systemctl list-units --all --plain --no-legend 'homeserver-*'
+  for instance in garage db; do
+    incus config show "homeserver:$instance"
+    in_instance "$instance" find /etc /usr/local "${files[@]}" | sort
+  done
+  in_instance garage systemctl show --property ActiveEnterTimestamp,UnitFileState garage
+  in_instance garage garage json-api ListBuckets | hide_secrets
+  in_instance garage garage json-api ListKeys | hide_secrets
+  in_db systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
+    "postgresql@*" pgbackrest-backup.timer
+  in_db runuser -u postgres -- psql -XAtc "select rolname, md5(rolpassword) from pg_authid" \
+    -c "select datname, datdba from pg_database" -c "select pg_conf_load_time()"
+  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq '.[0].backup[].label'
+}
+
+# dry_run <name> <what this shows> [<more arguments>]: the changes it reports, sorted, are on stdin.
+dry_run() {
+  local name=$1 what=$2 log=$TARGET_STATE/$1.log
+  shift 2
+  sort >"$TARGET_STATE/expected"
+  state >"$TARGET_STATE/before"
+  playbook "$name" site.yml --check --diff "$@" || fail "$what: the dry run failed"
+  state >"$TARGET_STATE/after"
+  diff "$TARGET_STATE/before" "$TARGET_STATE/after" || fail "$what: the dry run changed the above"
+  grep -q '^DRY RUN: ' "$log" || fail "$what: the dry run has no summary"
+  { awk -F'\t' '$1 == "changed" {print "changed: " $4}' "$TARGET_STATE/$name.tsv"
+    # "  homeserver -> localhost: role : task" is "would run: task".
+    sed -n '/^DRY RUN: /,$ s/^  [a-z> -]*: \([a-z_]* : \)\?/would run: /p' "$log"
+  } | sort -u >"$TARGET_STATE/reported"
+  diff "$TARGET_STATE/expected" "$TARGET_STATE/reported" || fail "$what: < was expected, > was reported"
+  echo "ok: $what"
+}
+
+dry_run nothing-pending "after a full run, a dry run finds nothing to do" </dev/null
+
+echo "--- Settings that an older version could have left behind"
+
+# base and ufw_rules. The second rule lets Ansible's own session in.
+echo "# old" | sudo tee --append /etc/ssh/sshd_config.d/00-homeserver.conf /etc/systemd/zram-generator.conf >/dev/null
+sudo rm /etc/apt/apt.conf.d/52homeserver-unattended-upgrades
+sudo ufw allow 8081/tcp comment 'base: no longer declared'
+sudo ufw allow from "$TARGET_ADDRESS" to any port 22 proto tcp comment 'base: SSH, no longer declared'
+# tailscale
+sudo ufw delete allow in on tailscale0 to any port 8443 proto tcp
+echo old | sudo tee --append /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+sudo rm /etc/sysctl.d/60-homeserver-forwarding.conf
+sudo tailscale set --advertise-routes=
+# incus
+echo "# old" | sudo tee --append /etc/incus/preseed.yaml >/dev/null
+incus remote switch local
+# garage. The lines next to the secrets change, so that a diff would show them.
+incus config set homeserver:garage boot.autostart=false
+in_instance garage sed -i 's/^\(rpc_secret\|admin_token\) = .*/&\n# old/' /etc/garage.toml
+rm ~/.aws/credentials
+# database, with a bucket, a key and a database that are new in this version
+incus config set homeserver:db limits.memory=400MiB
+rm ~/.local/bin/psql
+conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
+in_db sed -i 's/^max_connections = .*/max_connections = 20/' "$conf_d/10-homeserver.conf"
+in_db sh -c "echo '# old' >>${conf_d%/conf.d}/pg_hba.conf"
+{ echo "vault_garage_photos_key_id GK$(openssl rand -hex 12)"
+  echo "vault_garage_photos_secret_key $(openssl rand -hex 32)"
+  echo "vault_db_password_shop $(openssl rand -hex 16)"; } >>"$TARGET_STATE/secrets"
+new=$TARGET_STATE/new-version.yml
+{ tail -n 3 "$TARGET_STATE/secrets" | sed 's/ \(.*\)/: "\1"/'
+  cat <<'END'
+garage_buckets: [general, pgbackrest, photos]
+garage_keys:
+  - name: wsl
+    id: "{{ vault_garage_wsl_key_id }}"
+    secret: "{{ vault_garage_wsl_secret_key }}"
+    buckets:
+      general: { read: true, write: true, owner: true }
+      pgbackrest: { read: true, write: false, owner: false }
+  - name: pgbackrest
+    id: "{{ vault_garage_pgbackrest_key_id }}"
+    secret: "{{ vault_garage_pgbackrest_secret_key }}"
+    buckets:
+      pgbackrest: { read: true, write: true, owner: true }
+  - name: photos
+    id: "{{ vault_garage_photos_key_id }}"
+    secret: "{{ vault_garage_photos_secret_key }}"
+    buckets:
+      photos: { read: true, write: true, owner: false }
+db_roles:
+  - { name: app, password: "{{ vault_db_password_app }}" }
+  - { name: shop, password: "{{ vault_db_password_shop }}" }
+db_databases:
+  - { name: app, owner: app }
+  - { name: shop, owner: shop }
+END
+} >"$new"
+# pgbackrest
+in_db sed -i '/^repo1-retention-full-type=/d' /etc/pgbackrest/pgbackrest.conf
+in_db sed -i 's/type="diff"/type=diff/' /usr/local/bin/pgbackrest-backup
+in_db systemctl disable --now pgbackrest-backup.timer
+
+dry_run settings-pending "a dry run reports every pending change, no secret, and changes nothing" -e "@$new" <<'END'
+changed: Configure sshd (root by key only, password login for others)
+changed: Reload ssh service
+changed: Configure zram swap
+changed: Stop zram swap
+would run: Reset the zram device
+changed: Never restart automatically after upgrades
+would run: Schedule ufw disable in 10min in case SSH is cut off
+would run: Delete stale rules (allow 8081/tcp comment 'base: no longer declared')
+would run: Cancel the rollback timer
+changed: Add Tailscale's apt signing key
+changed: Turn on IPv4 forwarding
+would run: Advertise 10.77.0.0/24
+would run: Add the declared ufw rules (tailscale) (allow in on tailscale0 to any port 8443 proto tcp comment 'tailscale: Incus API/UI')
+changed: Write the Incus preseed
+would run: Initialise Incus from the preseed
+would run: Make homeserver the WSL client's default remote
+would run: Set the memory limit, autostart and nesting (boot.autostart=true)
+would run: Restart garage for its new settings
+changed: Write /etc/garage.toml
+changed: Restart garage
+would run: Create missing buckets
+would run: Import new keys with their IDs and secrets from Vault
+would run: Grant missing permissions
+changed: Add the homeserver credentials to ~/.aws/credentials
+would run: Set the db container's config ({'key': 'limits.memory', 'value': '512MiB'})
+would run: Restart db for its new settings
+would run: Make a download directory
+would run: Download the client packages
+would run: Unpack the client packages
+changed: Write the psql wrapper
+changed: Tune PostgreSQL for small RAM
+changed: Allow scram-sha-256 logins from 10.77.0.0/24
+changed: Check that PostgreSQL uses the settings in its files
+changed: Reload PostgreSQL, or restart it if a changed setting needs that (dry run only)
+changed: Create the declared roles
+changed: Create the declared databases
+changed: Configure the Garage repository
+changed: Install the nightly backup script
+changed: Start the nightly backup timer
+END
+kept="allow from $TARGET_ADDRESS to any port 22 proto tcp comment 'base: SSH, no longer declared'"
+output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/settings-pending.log")
+[[ $output == *"Keeping "*"$kept"* ]] \
+  || fail "The dry run doesn't say that it would keep the rule for Ansible's own session"
+
+echo "--- Applying it does the same"
+playbook pending-applied site.yml -e "@$new" || fail "The real run failed"
+awk -F'\t' '$1 == "changed" {print $4}' "$TARGET_STATE/pending-applied.tsv" | sort -u >"$TARGET_STATE/applied"
+while read -r task; do
+  case $task in
+    # In place of the dry run's own line about Postgres.
+    "Restart PostgreSQL" | "Reload PostgreSQL") continue ;;
+    # Parts of a restart or an installation that the dry run does report.
+    "Start zram swap" | "Remove the download directory") continue ;;
+  esac
+  grep -qF ": $task" "$TARGET_STATE/reported" || fail "The dry run didn't report: $task"
+done <"$TARGET_STATE/applied"
+while read -r line; do
+  [[ $line != *"(dry run only)" ]] || continue
+  task=${line#*: }
+  # Without the item of a loop.
+  grep -qxF -e "$task" -e "${task% (*}" "$TARGET_STATE/applied" || fail "The dry run reported this, and it didn't happen: $line"
+done <"$TARGET_STATE/reported"
+echo "ok: the real run did what the dry run reported"
+# A run keeps this one as long as a session needs it. verify wants it gone.
+sudo ufw delete allow from "$TARGET_ADDRESS" to any port 22 proto tcp
+
+echo "--- Garage doesn't know its new admin token yet"
+in_instance garage cp --preserve /etc/garage.toml /root/garage.toml
+in_instance garage sed -i "s/^admin_token = .*/admin_token = \"$(openssl rand -hex 32)\"/" /etc/garage.toml
+in_instance garage systemctl restart garage
+dry_run new-token "a dry run doesn't fail on Garage's new admin token" --tags garage <<'END'
+changed: Write /etc/garage.toml
+changed: Restart garage
+END
+grep -q "The admin token is new" "$TARGET_STATE/new-token.log" || fail "The dry run doesn't say what it left out"
+in_instance garage cp --preserve /root/garage.toml /etc/garage.toml
+in_instance garage rm /root/garage.toml
+in_instance garage systemctl restart garage

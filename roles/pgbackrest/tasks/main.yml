@@ -16,9 +16,11 @@
     patterns: ["[0-9]*"]
   register: pgbackrest_pg_versions
 
+# As db_pg_version, which the database role's handlers need: with
+# --tags pgbackrest its own tasks don't run.
 - name: Remember the PostgreSQL version
   ansible.builtin.set_fact:
-    pgbackrest_pg_version: >-
+    db_pg_version: >-
       {{ pgbackrest_pg_versions.files | map(attribute='path') | map('basename')
          | map('int') | max }}
 
@@ -28,6 +30,7 @@
   ansible.builtin.command: psql -XAtc 'show data_directory'
   register: pgbackrest_pg_data_query
   changed_when: false
+  check_mode: false
 
 - name: Remember the data directory
   ansible.builtin.set_fact:
@@ -61,23 +64,17 @@
 - name: Turn on WAL archiving to pgBackRest
   ansible.builtin.template:
     src: postgresql.conf.j2
-    dest: /etc/postgresql/{{ pgbackrest_pg_version }}/main/conf.d/20-pgbackrest.conf
+    dest: /etc/postgresql/{{ db_pg_version }}/main/conf.d/20-pgbackrest.conf
     owner: postgres
     group: postgres
     mode: "0644"
-  notify: restart postgresql for archiving
+  notify: apply postgresql settings
 
-# Also catches a restart that a failed earlier run never got to.
-- name: Check that PostgreSQL runs with archive_mode on
-  become: true
-  become_user: postgres
-  ansible.builtin.command: psql -XAtc 'show archive_mode'
-  register: pgbackrest_archive_mode
-  changed_when: pgbackrest_archive_mode.stdout | trim != pgbackrest_pg_settings.archive_mode
-  notify: restart postgresql for archiving
-
+# archive_mode only changes on a restart.
 - name: Apply the archiving settings
-  ansible.builtin.meta: flush_handlers
+  ansible.builtin.import_role:
+    name: database
+    tasks_from: settings.yml
 
 - name: Read the stanza's state in the repository
   become: true
@@ -85,6 +82,7 @@
   ansible.builtin.command: pgbackrest --stanza={{ pgbackrest_stanza }} --output=json info
   register: pgbackrest_info
   changed_when: false
+  check_mode: false
 
 # Status codes: 1 missing stanza path, 3 missing stanza data. stanza-create
 # would also accept an existing, matching stanza, but skipping it keeps the

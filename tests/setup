@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Install the pinned tools (requirements.txt and tools.txt) and print the
+# directory that holds their commands. Does nothing if they are already there.
+#
+# They live outside the repo, in a directory named after the pins, so every
+# worktree shares them and a changed pin never touches an environment in use.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+python=$(command -v python3.12 || command -v python3)
+key=$({ cat "$here/requirements.txt" "$here/tools.txt" "$here/setup"
+        "$python" -c 'import sys; print(sys.version, sys.base_prefix)'; } | sha256sum | cut -c1-16)
+root=${XDG_CACHE_HOME:-$HOME/.cache}/homeserver-tests
+env=$root/$key
+
+mkdir -p "$root"
+exec 9>"$root/$key.lock"
+flock 9
+if [ ! -e "$env/complete" ]; then
+  echo "Installing the test tools in $env" >&2
+  "$python" -m venv --clear "$env"
+  "$env/bin/pip" install --quiet --disable-pip-version-check \
+    --require-hashes --only-binary :all: -r "$here/requirements.txt" >&2
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  while read -r name version sha256 url; do
+    case $name in '' | '#'*) continue ;; esac
+    curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "${url//\{v\}/$version}"
+    echo "$sha256  $tmp/$name.tar.gz" | sha256sum --check --quiet >&2
+    tar -xzf "$tmp/$name.tar.gz" -C "$env/bin" "$name"
+  done <"$here/tools.txt"
+  touch "$env/complete"
+fi
+echo "$env/bin"

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# The base role on a throwaway server: it applies, a second run changes nothing,
+# verify accepts it, and logins work as the README says. verify notices when sshd
+# hasn't loaded its config. A run that fails still applies the settings it changed,
+# but never a broken sshd config.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+tests/target/apply --twice base
+tests/target/verify base
+
+# Logins from another machine on the home network, so through the firewall.
+by_key() {
+  tests/target/from-lan ssh -o ConnectTimeout=15 -o BatchMode=yes \
+    -o PreferredAuthentications=publickey "$1@$TARGET_ADDRESS" id -un
+}
+by_password() {
+  tests/target/from-lan sshpass -f "$TARGET_STATE/password" ssh -o ConnectTimeout=15 -o NumberOfPasswordPrompts=1 \
+    -o PubkeyAuthentication=no -o PreferredAuthentications=password "$1@$TARGET_ADDRESS" id -un
+}
+
+for user in root mark; do
+  [ "$(by_key "$user")" = "$user" ] || fail "$user can't log in with the key"
+  echo "ok: $user logs in with the key"
+done
+
+# With the right password, mark gets in and root doesn't. The runner's root has
+# no password at first, which would refuse it whatever sshd says. So root gets
+# one too, and has to get in while sshd allows it.
+password=$(openssl rand -hex 16)
+echo "$password" >"$TARGET_STATE/password"
+printf '%s\n' "root:$password" "mark:$password" | sudo chpasswd
+[ "$(by_password mark)" = mark ] || fail "mark can't log in with a password"
+echo "ok: mark logs in with a password"
+
+allow=/etc/ssh/sshd_config.d/00-allow-root.conf # read before 00-homeserver.conf
+echo "PermitRootLogin yes" | sudo tee "$allow" >/dev/null
+sudo systemctl restart ssh
+root=$(by_password root) || true
+sudo rm "$allow"
+sudo systemctl restart ssh
+[ "$root" = root ] || fail "root can't log in with a password even when sshd allows it, so this test proves nothing"
+
+if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
+  fail "root was not refused with the right password: $output"
+fi
+echo "ok: root is refused with the right password, and gets in when sshd allows it"
+
+# The daily upgrade is due on a runner. If the timer really started one during a
+# job, it would hold the apt lock for minutes (see tests/target/prepare).
+upgrades() { sudo find /var/log/unattended-upgrades /var/log/apt -type f -printf '%p %T@ %s\n' | sort; }
+before=$(upgrades)
+sudo systemctl start apt-daily-upgrade.service
+[ "$(upgrades)" = "$before" ] || fail "apt-daily-upgrade.service started a real upgrade"
+[ "$(systemctl is-enabled apt-daily-upgrade.timer)" = enabled ] || fail "The upgrade timer isn't enabled"
+[ "$(systemctl is-active apt-daily-upgrade.timer)" = active ] || fail "The upgrade timer isn't running"
+echo "ok: the upgrade timer runs, and starts no real upgrade on a runner"
+
+# --- verify notices when sshd hasn't loaded its config
+
+verify_ssh() { # verify_ssh <what this shows> <name of the run> pass|<the check that must fail>
+  local got=pass
+  playbook "$2" verify.yml --tags ssh \
+    || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/$2.tsv")
+  expect "$1" "$3" "$got"
+}
+reloads() { sudo journalctl -q -o cat _SYSTEMD_UNIT=ssh.service 'MESSAGE=Received SIGHUP; restarting.' | wc -l; }
+
+dropin=/etc/ssh/sshd_config.d/50-test.conf
+echo "MaxAuthTries 5" | sudo tee "$dropin" >/dev/null
+verify_ssh "a config file that changed without a reload fails" changed check_sshd_config_loaded
+sudo systemctl reload ssh
+verify_ssh "after a reload it passes" reloaded pass
+
+# The reload happened, but nothing proves it any more.
+sleep 2
+sudo journalctl --quiet --rotate
+sudo journalctl --quiet --vacuum-time=1s
+[ "$(reloads)" = 0 ] || fail "The journal still has the reload, so the next step proves nothing"
+verify_ssh "without the reload in the journal it fails" no-journal check_sshd_config_loaded
+sudo systemctl restart ssh
+verify_ssh "after a restart it passes" restarted pass
+
+sudo rm "$dropin"
+verify_ssh "a config file that was removed without a reload fails" removed check_sshd_config_loaded
+sudo systemctl reload ssh
+
+# --- A run that fails still applies what it changed
+
+# What logind itself uses, not what its files say.
+lid() {
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch
+}
+# The server as an older version of the role left it: root may log in with a
+# password, and closing the lid suspends it. Both settings are in use.
+older_settings() {
+  sudo sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' /etc/ssh/sshd_config.d/00-homeserver.conf
+  sudo sed -i 's/^HandleLidSwitch=.*/HandleLidSwitch=suspend/' /etc/systemd/logind.conf.d/50-homeserver-lid.conf
+  sudo systemctl restart ssh
+  sudo systemctl reload systemd-logind
+  expect "before: root gets in with a password" root "$(by_password root)"
+  expect "before: logind suspends on the lid" 's "suspend"' "$(lid)"
+}
+
+older_settings
+# A task after the SSH and lid settings fails: a template with an unknown setting.
+if playbook failing-task site.yml --tags base -e 'base_disk_warn_percent={{ no_such_setting }}'; then
+  fail "the run succeeded although a task failed"
+fi
+expect "the task failed" failed "$(outcome failing-task "Warn at login when a disk is nearly full")"
+expect "logind uses the new setting" 's "ignore"' "$(lid)"
+if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
+  fail "sshd isn't on the new setting: root gets '$output'"
+fi
+echo "ok: sshd uses the new setting"
+verify_ssh "verify agrees" after-failing-task pass
+
+# --- A broken sshd config is never loaded, also not by the flush after the failed check
+
+older_settings
+echo "NoSuchSetting yes" | sudo tee "$dropin" >/dev/null
+before="$(systemctl show ssh -p MainPID --value) $(reloads)"
+if playbook broken-sshd site.yml --tags base; then
+  fail "the run succeeded although sshd's config is broken"
+fi
+expect "the check rejected the config" failed "$(outcome broken-sshd "Check sshd configuration")"
+expect "sshd was not reloaded" skipped "$(outcome broken-sshd "Reload ssh service")"
+sudo journalctl --sync
+expect "sshd is the same process, without a reload" "$before" "$(systemctl show ssh -p MainPID --value) $(reloads)"
+expect "sshd still works, on its old settings" root "$(by_password root)"
+expect "the other handlers ran: logind uses the new setting" 's "ignore"' "$(lid)"
+
+sudo rm "$dropin"
+sudo systemctl reload ssh
+verify_ssh "without the broken file, a reload is enough" repaired pass

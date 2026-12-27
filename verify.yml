@@ -3,6 +3,9 @@
 # Each check is a named task; a failure names the capability that broke.
 # Register each check's result as check_<name> so the summary picks it up.
 # Checks observe behaviour from the outside wherever possible.
+# Add each check to tests/target/verify-checks too, or CI fails. One that needs the
+# laptop itself (tagged laptop_hardware) or the real tailnet (tagged tailnet) is
+# skipped in CI, and its line there says why.
 
 - name: "Verify: access"
   hosts: homeserver
@@ -14,6 +17,8 @@
     target: "{{ ansible_host }}"
     ssh_opts: >-
       -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+    # An address on the home network, for sshd's Match rules: its first one.
+    lan_client: "{{ lan_subnet | split('/') | first }}"
   tasks:
     - name: "access: root can log in with the WSL key"
       delegate_to: localhost
@@ -25,20 +30,22 @@
       changed_when: false
       failed_when: check_root_key_login.rc != 0 or check_root_key_login.stdout != 'root'
 
-    - name: "access: root password login is refused"
+    # In BatchMode ssh never sends a password, so this doesn't show that one would be
+    # refused. The next check and check_sshd_config_loaded do, from sshd's config.
+    - name: "access: root is refused without a key"
       delegate_to: localhost
       ansible.builtin.command: >-
         ssh {{ ssh_opts }} -o BatchMode=yes
         -o PubkeyAuthentication=no -o PreferredAuthentications=password
         root@{{ target }} true
-      register: check_root_password_refused
+      register: check_root_refused_without_key
       changed_when: false
-      failed_when: check_root_password_refused.rc == 0 or 'Permission denied' not in check_root_password_refused.stderr
+      failed_when: check_root_refused_without_key.rc == 0 or 'Permission denied' not in check_root_refused_without_key.stderr
 
     - name: "access: sshd does not permit root password login (effective config for a LAN client)"
       ansible.builtin.shell: >-
         set -o pipefail;
-        sshd -T -C user=root,host=lan-client,addr=192.168.0.100
+        sshd -T -C user=root,host=lan-client,addr={{ lan_client }}
         | grep '^permitrootlogin '
       args:
         executable: /bin/bash
@@ -62,7 +69,7 @@
     - name: "access: sshd offers password login to mark"
       ansible.builtin.shell: >-
         set -o pipefail;
-        sshd -T -C user=mark,host=lan-client,addr=192.168.0.100
+        sshd -T -C user=mark,host=lan-client,addr={{ lan_client }}
         | grep '^passwordauthentication '
       args:
         executable: /bin/bash
@@ -71,6 +78,33 @@
       failed_when: >-
         check_mark_password_offered.rc != 0 or
         check_mark_password_offered.stdout != 'passwordauthentication yes'
+
+    # `sshd -T` above reads the files, not the running daemon. sshd reads them
+    # when it starts, and again on a reload, which leaves no trace but sshd's own
+    # line in the journal. Without that line only the start counts, so a lost
+    # journal can fail this check but not pass it.
+    - name: "access: sshd has loaded its current config (if not: systemctl reload ssh)"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export LC_ALL=C
+        pid=$(systemctl show ssh.service -p MainPID --value)
+        test "$pid" -gt 0
+        started=$(systemctl show ssh.service -p ExecMainStartTimestamp --timestamp=us+utc --value)
+        test -n "$started"
+        started=$(date -d "$started" +%s.%6N)
+        reloaded=$({ journalctl -q -o short-unix _SYSTEMD_UNIT=ssh.service _PID="$pid" \
+          'MESSAGE=Received SIGHUP; restarting.' || true; } | sed -nE 's/^([0-9]+\.[0-9]{6}) .*/\1/p' | tail -n1)
+        loaded=$(printf '%s\n' "$started" "$reloaded" | sort -n | tail -n1)
+        # The time of any change to a file (ctime), as mtime can be set to the
+        # past. That of the directory covers files that were removed or renamed.
+        changed=$(stat -L -c %.6Z /etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/ssh/sshd_config.d/*.conf \
+          | sort -n | tail -n1)
+        echo "started $started, last reload ${reloaded:-not in the journal}, config changed $changed"
+        test "${loaded/./}" -gt "${changed/./}"
+      args:
+        executable: /bin/bash
+      register: check_sshd_config_loaded
+      changed_when: false
 
     - name: "access: mark can sudo to root"
       ansible.builtin.command: sudo -l -U mark
@@ -84,6 +118,26 @@
   gather_facts: false
   tags: [base, firewall]
   ignore_errors: true
+  vars:
+    # Every rule that the roles declare (roles/*/tasks/firewall.yml), as `ufw show
+    # added` prints it. A list of its own, so that a mistake in a role shows up.
+    # tests/unit/test_firewall_rules.py fails if the two differ.
+    declared_ufw_rules: "{{ base_and_incus_ufw_rules + tailscale_ufw_rules }}"
+    base_and_incus_ufw_rules:
+      - "allow from {{ lan_subnet }} to any port 22 proto tcp comment 'base: SSH from LAN'"
+      - "allow from {{ lan_subnet }} to any port {{ incus_https_port | default(8443) }} proto tcp comment 'incus: API/UI from LAN'"
+      - "allow in on incusbr0 to any port 67 proto udp comment 'incus: DHCP on incusbr0'"
+      - "allow in on incusbr0 to any port 53 proto udp comment 'incus: DNS on incusbr0'"
+      - "allow in on incusbr0 to any port 53 proto tcp comment 'incus: DNS on incusbr0'"
+      - "route allow in on incusbr0 comment 'incus: instances egress'"
+    tailscale_ufw_rules: >-
+      {%- set names = {'22': 'SSH', '8443': 'Incus API/UI'} -%}
+      {%- set rules = ['route allow in on ' ~ tailscale_interface ~ " out on incusbr0 comment 'tailscale: to Incus instances'"] -%}
+      {%- for port in tailscale_ufw_ports | map('string') -%}
+        {%- set _ = rules.append('allow in on ' ~ tailscale_interface ~ ' to any port ' ~ port ~ ' proto tcp'
+              ~ " comment 'tailscale: " ~ names.get(port, 'Port ' ~ port) ~ "'") -%}
+      {%- endfor -%}
+      {{ rules }}
   tasks:
     - name: "firewall: ufw is active and denies incoming by default"
       ansible.builtin.command: ufw status verbose
@@ -111,17 +165,23 @@
         quiet: true
       register: check_ufw_ssh_lan_and_tailscale_only
 
-    # Rules are declarative: each one carries its role's comment prefix, so a
-    # rule nobody declares (left over, or added by hand) shows up here.
+    # A rule left over from an older version, or added by hand, shows up here: the
+    # output is the rules that no role declares. A declared rule that is missing
+    # doesn't: other checks need it, and with --tags a layer may not be there yet.
     - name: "firewall: every ufw rule is declared by a role"
-      ansible.builtin.command: ufw show added
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rules=$(ufw show added | sed -n 's/^ufw //p')
+          # grep ends with 1 if it prints nothing.
+          grep -vxF --file=- <(printf '%s\n' "$rules") || [ $? -eq 1 ]
+        stdin: "{{ declared_ufw_rules | join('\n') }}"
+        executable: /bin/bash
       register: check_ufw_rules_all_declared
       changed_when: false
       failed_when: >-
-        check_ufw_rules_all_declared.stdout_lines
-        | select('match', '^ufw ')
-        | reject('search', " comment '(base|incus|tailscale): [^']*'$")
-        | list | length > 0
+        check_ufw_rules_all_declared.rc != 0 or
+        check_ufw_rules_all_declared.stdout | length > 0
 
 - name: "Verify: tailscale"
   hosts: homeserver
@@ -142,6 +202,7 @@
       failed_when: false
 
     - name: "tailscale: node is logged in and running as {{ tailscale_hostname }}"
+      tags: [tailnet]
       ansible.builtin.assert:
         that:
           - ts_status.rc == 0
@@ -156,6 +217,7 @@
       register: check_tailscale_node_up
 
     - name: "tailscale: the tailnet (from WSL/Windows) sees {{ tailscale_hostname }} online"
+      tags: [tailnet]
       delegate_to: localhost
       ansible.builtin.command:
         argv: ["{{ tailscale_local_cli }}", status, --json]
@@ -170,6 +232,7 @@
         | list | length == 0
 
     - name: "tailscale: root can SSH to the node's Tailscale address from WSL"
+      tags: [tailnet]
       delegate_to: localhost
       ansible.builtin.command: >-
         ssh {{ ssh_opts }} -o BatchMode=yes
@@ -197,7 +260,7 @@
         check_tailscale_advertises_subnet.rc != 0 or
         incus_bridge_subnet not in (check_tailscale_advertises_subnet.stdout | from_json)
 
-    - name: "tailscale: IP forwarding is on and persists across reboots"
+    - name: "tailscale: IP forwarding is on and persists across reboots"  # noqa: risky-shell-pipe
       ansible.builtin.shell: >-
         sysctl -n net.ipv4.ip_forward;
         grep -hs '^net.ipv4.ip_forward *= *1' /etc/sysctl.d/*.conf | head -n1
@@ -209,6 +272,7 @@
 
     # Needs the homelab owner to approve the route in the admin console.
     - name: "tailscale: the tailnet (from WSL/Windows) routes {{ incus_bridge_subnet }} via {{ tailscale_hostname }}"
+      tags: [tailnet]
       ansible.builtin.assert:
         that: >-
           (check_tailnet_sees_homeserver.stdout | default('{}', true) | from_json).Peer | default({}) | dict2items
@@ -259,7 +323,7 @@
   tags: [base]
   ignore_errors: true
   tasks:
-    - name: "host: unattended security upgrades are on, automatic restart is off"
+    - name: "host: unattended security upgrades are on, automatic restart is off"  # noqa: risky-shell-pipe
       ansible.builtin.shell: >-
         apt-config dump
         | grep -E '^(APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)|Unattended-Upgrade::(Automatic-Reboot|Allowed-Origins::)) '
@@ -322,6 +386,7 @@
         check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
 
     - name: "host: Wi-Fi power saving is off"
+      tags: [laptop_hardware]
       ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
       register: check_wifi_power_save_off
       changed_when: false
@@ -330,12 +395,14 @@
         check_wifi_power_save_off.stdout | trim != 'Power save: off'
 
     - name: "host: Wi-Fi power saving is turned off again at every boot"
+      tags: [laptop_hardware]
       ansible.builtin.command: systemctl is-enabled homeserver-wifi-powersave-off.service
       register: check_wifi_power_save_at_boot
       changed_when: false
       failed_when: check_wifi_power_save_at_boot.stdout != 'enabled'
 
     - name: "host: network-online doesn't wait for the unplugged Ethernet port"
+      tags: [laptop_hardware]
       # Runs the exact commands the unit runs at boot (netplan's drop-in lists
       # the required interfaces), with a short timeout.
       ansible.builtin.shell: >-
@@ -349,6 +416,7 @@
       changed_when: false
 
     - name: "host: Ethernet is set up as optional DHCP"
+      tags: [laptop_hardware]
       ansible.builtin.command: netplan get ethernets.{{ ethernet_interface }}
       register: check_ethernet_optional_dhcp
       changed_when: false
@@ -357,7 +425,7 @@
         (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
         (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
 
-    - name: "host: the login message warns when a disk is nearly full"
+    - name: "host: the login message warns when a disk is nearly full"  # noqa: risky-shell-pipe
       # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
       ansible.builtin.shell: >-
         echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
@@ -374,6 +442,7 @@
       changed_when: false
 
     - name: "host: battery conservation mode matches battery_conservation_mode, now and at boot"
+      tags: [laptop_hardware]
       ansible.builtin.shell: >-
         set -o pipefail;
         dev=$(dirname /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode);
@@ -401,7 +470,10 @@
     # Port the container listens on for the reach-from-WSL check.
     verify_port: 8000
   tasks:
-    - name: "incus: storage pool is a btrfs loop file of 300GiB"
+    - name: "incus: storage pool is a btrfs loop file of {{ incus_pool_size }}"
+      vars:
+        # Ansible reads GB as 1024³ bytes, but doesn't know GiB.
+        pool_bytes: "{{ incus_pool_size | replace('iB', 'B') | human_to_bytes }}"
       ansible.builtin.shell: >-
         set -o pipefail;
         incus query /1.0/storage-pools/default
@@ -414,10 +486,10 @@
       changed_when: false
       failed_when: >-
         check_incus_pool_btrfs_loop.rc != 0 or
-        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs 300GiB /var/lib/incus/disks/default.img' or
-        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != 300 * 1024 ** 3 or
+        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs ' ~ incus_pool_size ~ ' /var/lib/incus/disks/default.img' or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != pool_bytes | int or
         (check_incus_pool_btrfs_loop.stdout_lines[1].split()[1] | int) * (check_incus_pool_btrfs_loop.stdout_lines[1].split()[2] | int)
-          >= 300 * 1024 ** 3
+          >= pool_bytes | int
 
     - name: "incus: incusbr0 is a NAT bridge on the fixed subnet"
       ansible.builtin.command: incus query /1.0/networks/incusbr0
@@ -680,7 +752,7 @@
           loop: [garage-up, garage-down]
           changed_when: false
 
-    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"
+    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"  # noqa: risky-shell-pipe
       delegate_to: localhost
       ansible.builtin.shell: >-
         echo marker | aws s3 cp - s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-write-ok;
@@ -712,11 +784,18 @@
     # subnet route); nothing Garage-related is opened on the host itself.
     - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"
       ansible.builtin.shell: >-
-        ufw status | grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' || true;
-        ss -Hltn 'sport = :{{ garage_s3_port }}'
+        set -e;
+        rules=$(ufw status);
+        listeners=$(ss -Hltn 'sport = :{{ garage_s3_port }}');
+        grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' <<<"$rules" || [ $? -eq 1 ];
+        echo "$listeners"
+      args:
+        executable: /bin/bash
       register: check_garage_not_on_host
       changed_when: false
-      failed_when: check_garage_not_on_host.stdout | trim | length > 0
+      failed_when: >-
+        check_garage_not_on_host.rc != 0 or
+        check_garage_not_on_host.stdout | trim | length > 0
 
     - name: "garage: the admin API and RPC ports are closed to WSL"
       delegate_to: localhost
@@ -784,6 +863,17 @@
         check_db_data_on_volume.rc != 0 or
         db_data_disks | length != 1 or
         check_db_data_on_volume.stdout != db_data_disks[0].path
+
+    # An interrupted rebuild could leave the real data there, with Postgres
+    # serving an empty cluster. Applying the role finishes it or says what to do.
+    - name: "database: no main.adopt is left behind by an interrupted rebuild"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} --
+        find {{ db_data_path | default('/var/lib/postgresql') }} -mindepth 2 -maxdepth 2 -name main.adopt
+      register: check_db_no_cluster_set_aside
+      changed_when: false
+      failed_when: check_db_no_cluster_set_aside.rc != 0 or check_db_no_cluster_set_aside.stdout != ''
 
     # Through the Tailscale subnet route, as a client app would connect.
     - name: "database: WSL connects with psql to each declared database as its owner and writes to it"
@@ -882,6 +972,20 @@
           | reject('in', allowed) | list | length > 0 or
         check_db_hba_scram_from_allowed_networks.stdout_lines | map('split')
           | map(attribute=1) | reject('equalto', 'scram-sha-256') | list | length > 0
+
+    # A run whose config was rejected, or that was cut off, leaves settings in the
+    # files that Postgres doesn't use. Applying the role again fixes that. The
+    # session can't write.
+    - name: "database: Postgres is running with the settings in its config files"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ incus_client_bin }}", exec, "{{ db }}", --env, "PGOPTIONS=-c default_transaction_read_only=on", --,
+               runuser, -u, postgres, --, psql, -XAtq, -v, ON_ERROR_STOP=1]
+        stdin: "{{ lookup('ansible.builtin.file', 'roles/database/files/unused-settings.sql') }}"
+      register: check_db_settings_in_use
+      changed_when: false
+      failed_when: check_db_settings_in_use.rc != 0 or check_db_settings_in_use.stdout != ''
+      tags: [postgres_config]
 
 - name: "Verify: pgbackrest"
   hosts: homeserver

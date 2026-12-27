@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""The rules every CI job has to follow, which actionlint doesn't know."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+RUNNER = "ubuntu-26.04"
+MAX_MINUTES = 60
+READ_ONLY = {"contents": "read"}
+
+problems = []
+
+
+def check_steps(where, steps):
+    for step in steps:
+        uses = step.get("uses", "")
+        if uses and not uses.startswith("./") and not re.search(r"@[0-9a-f]{40}$", uses):
+            problems.append(f"{where}: pin {uses} by its full commit SHA")
+        if step.get("continue-on-error"):
+            problems.append(f"{where}: continue-on-error hides failures")
+
+
+def check_workflow(path, workflow):
+    if workflow.get("permissions") != READ_ONLY:
+        problems.append(f"{path}: permissions must be exactly {READ_ONLY}")
+    for name, job in workflow["jobs"].items():
+        where = f"{path}: {name}"
+        if job.get("permissions", READ_ONLY) != READ_ONLY:
+            problems.append(f"{where}: permissions must be exactly {READ_ONLY}")
+        if job.get("runs-on") != RUNNER:
+            problems.append(f"{where}: runs-on must be {RUNNER}, like the server")
+        if not 0 < job.get("timeout-minutes", 0) <= MAX_MINUTES:
+            problems.append(f"{where}: set timeout-minutes, at most {MAX_MINUTES}")
+        if job.get("continue-on-error"):
+            problems.append(f"{where}: continue-on-error hides failures")
+        check_steps(where, job.get("steps", []))
+
+
+def check_ci_ok(path, jobs):
+    ci_ok = jobs.get("ci-ok", {})
+    if ci_ok.get("if") not in ("always()", "${{ always() }}"):
+        problems.append(f"{path}: ci-ok must have `if: always()`")
+    for name in sorted(set(jobs) - {"ci-ok"} - set(ci_ok.get("needs", []))):
+        problems.append(f"{path}: add {name} to ci-ok's needs")
+
+
+def main():
+    tracked = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", ".github"],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    ci = ".github/workflows/ci.yml"
+    if ci not in tracked:
+        problems.append(f"{ci} is missing")
+    for path in tracked:
+        if not re.search(r"^\.github/(workflows|actions)/.*\.ya?ml$", path):
+            continue
+        text = Path(path).read_text()
+        if re.search(r"\bsecrets\s*[.\[]", text):
+            problems.append(f"{path}: CI must not use repository secrets")
+        content = yaml.safe_load(text)
+        if path.startswith(".github/workflows/"):
+            check_workflow(path, content)
+        else:
+            check_steps(path, content["runs"].get("steps", []))
+        if path == ci:
+            check_ci_ok(path, content["jobs"])
+    print("\n".join(problems))
+    sys.exit(bool(problems))
+
+
+if __name__ == "__main__":
+    main()

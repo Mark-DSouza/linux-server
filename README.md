@@ -19,12 +19,16 @@ inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fa
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
+tests/                          checks for WSL, and tests that only run in CI (see Tests)
+.github/workflows/ci.yml        runs them all on every push
+callback_plugins/               adds a summary to a dry run
+docs/adr/                       why some things are the way they are
 site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
 ```
 
-To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the same name, and add a `Verify: <name>` play to `verify.yml` (before the summary play) whose checks register results as `check_<what>`.
+To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the same name, and add a `Verify: <name>` play to `verify.yml` (before the summary play) whose checks register results as `check_<what>`. It also needs tests: see [What a change needs](#what-a-change-needs).
 
 ## Workflow (from WSL)
 
@@ -32,9 +36,11 @@ To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the s
 
 ```bash
 sudo apt install pipx    # if pipx isn't there yet
-pipx install --include-deps ansible
+pipx install --include-deps "$(grep '^ansible==' tests/requirements.in)"
 pipx ensurepath          # then open a new shell
 ```
+
+The version is pinned in `tests/requirements.in`, so WSL and CI use the same Ansible and collections. After that pin changes, run the `pipx install` line again with `--force`.
 
 The incus role also builds the `incus` client for WSL with Go (see [Incus](#incus-ec2)), so Go must be on your `PATH` (a user-level install in `~/.local` is fine).
 
@@ -62,6 +68,14 @@ ansible-playbook site.yml                 # everything
 ansible-playbook site.yml --tags base     # one layer
 ansible-playbook site.yml --check --diff  # dry run
 ```
+
+A dry run changes nothing, on the server or in WSL, and prints no secrets. **Read its last lines too:** Ansible doesn't run commands in a dry run and shows them as skipped, so `changed=0` alone doesn't mean there is nothing to do. The run ends with `DRY RUN: a real run would also run these …`, or with `a real run would run nothing else`.
+
+What a dry run can't tell you:
+
+- **A layer that isn't there yet.** It compares with what's on the server, so it stops with an error at the first thing that isn't installed or isn't running, such as a deleted container.
+- **Restarts that follow from a listed command**, and whether changed Postgres settings need a reload or a restart.
+- **Garage's buckets and keys while its admin token changes.** It says so.
 
 ### 4. Run the acceptance checks
 
@@ -99,6 +113,75 @@ ssh root@192.168.0.62 true && ssh root@192.168.0.62 systemctl stop homeserver-ro
 
 If the new login fails, wait 10 minutes and the timer undoes the change.
 
+## Tests
+
+There are two kinds. **Local checks** need no server and run in WSL and in CI. **Tests on a throwaway server** run only in CI: they apply the real playbooks to a GitHub runner that stands in for `homeserver`, with secrets made up for that run. Neither ever contacts the live server or the tailnet, or uses the real Vault password. [ADR 0001](docs/adr/0001-test-on-a-throwaway-runner.md) says why it's done this way.
+
+### Local checks
+
+```bash
+tests/check                    # all of them
+tests/check static             # one group
+tests/check static/shell       # one check
+```
+
+Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
+
+- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+
+### In CI
+
+GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded. The one skip it accepts is an `upgrade` job with no version to start from. It doesn't block merging.
+
+A push takes about 20 minutes and uses about 70 of the account's 2,000 free minutes a month, because GitHub rounds each job up (measured in December 2026). That's enough for some 28 pushes. A newer push cancels the older run on the same branch.
+
+| Job | What it shows |
+|---|---|
+| `static`, `unit` | The local checks. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
+| `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
+| `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
+| `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
+
+The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
+
+The `upgrade` job starts from `main`, or on `main` from its previous commit (`tests/starting-version`). If that version is from before these tests existed, it can't be applied to a runner, so the job says so and skips. `ci-ok` checks that reason itself, and any other skip is red. The run of the merge that brings these tests to `main` still skips, and so do the weekly runs until the next commit there: they start from the `main` before that merge.
+
+### When a run fails
+
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
+2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
+3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
+4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
+
+These tests refuse to run in WSL. To try a fix, push it to a branch.
+
+### What CI doesn't prove
+
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid.
+- **Reboots.** CI checks that things are set to start at boot, not that they do.
+- **A real Tailscale join**, and reaching the server and its containers through the tailnet.
+
+So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
+
+### What a change needs
+
+- **A role:** a play in `verify.yml`, a script in `tests/integration/` and a job that runs it. Follow the ones that are there.
+- **A CI job:** copy one in `.github/workflows/ci.yml`, change its name, test and `timeout-minutes`, and add its name to `needs` in `ci-ok`. `static/workflow` fails if that, or another rule for jobs, is forgotten.
+- **A check in `verify.yml`:** a line with its `check_<name>` in `tests/target/verify-checks`. If a runner can't pass it, tag the task `laptop_hardware` or `tailnet` and write `skipped: <why>` after the name.
+- **A template:** a test with its `@template("<role>/<file>")` mark in `tests/unit/test_templates.py`. If it uses a variable that the role's tasks set from what they find on the server, give that a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
+- **A ufw rule:** `declared_ufw_rules` in `verify.yml`, and the list in `tests/unit/test_firewall_rules.py`.
+- **A command that only reads**, and whose output a later task uses: `check_mode: false`, so that it runs in a dry run too, and a line in `READS` in `tests/unit/test_dry_run.py`. First make sure that it really changes nothing.
+- **A template or file with a secret:** `diff: false`, or `no_log: true` on the task.
+- **A local check:** an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
+- **A pinned tool:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file), others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
+
 ## Access
 
 - `root`: SSH key only (password login refused). Ansible and Claude use this.
@@ -106,7 +189,7 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 - ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
 - ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT).
 - ufw: traffic routed in from `tailscale0` to `incusbr0` is allowed (the Tailscale subnet route, see [Reaching instances](#reaching-instances-from-wsl)); nothing is routed in from the LAN.
-- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in is kept (the run says so): re-run over a connection the declared rules allow. Rules without such a comment are not touched, but `verify.yml` flags them.
+- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in, or may do as far as the run can tell, is kept (the run says so): re-run when every open session is one the declared rules allow. A rule the run can't judge, such as one for an application profile (`allow OpenSSH`), stays until you delete it by hand with `ufw delete <rule>`. Rules without such a comment are not touched. `verify.yml` fails on every rule that no role declares, and names it. That includes a stale rule that was kept for an open SSH session: it's a reminder to re-run once the session is closed.
 - Garage S3 (`10.77.0.10:3900`): no host port; reachable on `incusbr0` and through the Tailscale subnet route only (see [Garage](#garage-s3)).
 
 ## Tailscale
@@ -119,7 +202,7 @@ If the new login fails, wait 10 minutes and the timer undoes the change.
 2. Install Tailscale on Windows (<https://tailscale.com/download/windows>) and sign in. WSL routes through the Windows client, so nothing is needed inside WSL; MagicDNS names resolve in WSL through Windows.
 3. Admin console → Settings → Keys → **Generate auth key** (one-off, not reusable, not ephemeral). Put it in Vault as `vault_tailscale_authkey` with `ansible-vault edit inventory/group_vars/all/vault.yml`.
 4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
-   `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
+   `ansible-playbook site.yml --tags tailscale -e homeserver_address=192.168.0.62`
 5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
 6. Admin console → Machines → `homeserver` → **Edit route settings** → tick **`10.77.0.0/24`** and save, to approve the subnet route (once; see below).
 
@@ -129,7 +212,7 @@ The auth key is only used for the first login: once the node is logged in, later
 
 The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
 
-LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`. The containers are reached through the WSL `incus` client's remote, so run `ansible-playbook site.yml --tags incus -e homeserver_address=192.168.0.62` once first to point that at the LAN address too (a full run does so by itself). Don't use `-e ansible_host=…`: it also replaces the address of `db` and `garage`.
 
 ## Host settings (base role)
 
@@ -141,15 +224,15 @@ LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansibl
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
-| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (default `false`). Set it to `true` once the new battery is fitted (charge limit ~60%), then run `ansible-playbook site.yml --tags battery`. | `battery` |
+| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
 
-Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`.
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
 
 ## Incus (EC2)
 
 The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
 
-- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
+- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size` in `inventory/group_vars/all/vars.yml`). It only uses the space instances actually fill.
 - network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet. DHCP hands out `.100`–`.254` only (`incus_bridge_dhcp_ranges`), so fixed instance addresses go below `.100`: `garage` is `.10`, `db` is `.20`.
 - API on port 8443 on every address; ufw decides who can reach it.
 
@@ -158,7 +241,7 @@ The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and set
 The role also sets up WSL as the current user (no sudo):
 
 - builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
-- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e ansible_host=192.168.0.62` points it at the LAN address until the next normal run.)
+- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e homeserver_address=192.168.0.62` points it at the LAN address until the next normal run.)
 
 The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
 
@@ -260,6 +343,12 @@ ansible-playbook site.yml --tags garage
 
 The role recreates/reinstalls everything in the container; the objects on `garage-data` are still there. Garage itself is managed inside the container with `incus exec garage -- garage status` (or `bucket list`, `key list`).
 
+### When a container's settings change
+
+A new memory limit or address for `garage` or `db` needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+
+If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
+
 ## PostgreSQL (RDS)
 
 The `database` role (`--tags database`) runs PostgreSQL in its own system container `db`:
@@ -301,6 +390,14 @@ For admin work, become `postgres` inside the container: `incus exec db -- runuse
 
 Changing a password in Vault and re-applying updates it. Removing an entry does **not** drop the role or database: drop it by hand (`incus exec db -- runuser -u postgres -- dropdb shop`, then `dropuser shop`).
 
+### Changing Postgres settings
+
+Change `db_settings` (`roles/database/defaults/main.yml`) or `pgbackrest_pg_settings` (`roles/pgbackrest/defaults/main.yml`) and apply `--tags database`. Both roles handle it the same way:
+
+- They first have Postgres parse the whole config, and `pg_hba.conf`. A bad value fails the run, and Postgres keeps running on its old settings.
+- Then they reload Postgres, or restart it if one of the settings needs that.
+- They also ask Postgres whether it uses everything in its files (`roles/database/files/unused-settings.sql`), so a run applies what an earlier failed or interrupted run left behind. `verify` asks the same.
+
 ### Rebuilding the container
 
 The data survives deleting the container:
@@ -310,9 +407,11 @@ incus delete --force db
 ansible-playbook site.yml --tags database
 ```
 
-The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data.
+The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config for it and applies its settings; roles and databases are already there. The data is never moved, so an interrupted rebuild is safe: run the playbook again. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data. CI's `database` job does this rebuild on every push, also interrupts it at every step, and checks that the rows are still there.
 
-`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
+Until December 2026 the role set the data aside in `main.adopt` during a rebuild. If one is still there, `verify` fails. The role puts it back if `main` is gone. If both exist, it stops, changes nothing, and says how to find out which one has your data.
+
+`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), checks the container's limit, autostart, address and data volume, and checks that no `main.adopt` is left behind.
 
 ## Backups and restore (pgBackRest)
 
@@ -323,7 +422,7 @@ The `pgbackrest` role (`--tags pgbackrest`, also part of `--tags database`) runs
 - **WAL archiving:** `conf.d/20-pgbackrest.conf` sets `archive_mode = on`, `archive_command = 'pgbackrest --stanza=main archive-push %p'` and `archive_timeout = 15min` (so a restore loses at most ~15 minutes of work if Garage was the only copy; an idle server doesn't switch segments). If Garage is unreachable, WAL waits in `pg_wal`; past 4 GiB (`archive-push-queue-max`) pgBackRest drops it rather than fill the shared disk, and point-in-time restore has a gap until the next full backup.
 - **Schedule:** `pgbackrest-backup.timer` in `db`, nightly at 02:30 UTC (the container's clock): a **full** backup on Sundays, a **differential** the other nights (`/usr/local/bin/pgbackrest-backup`). `Persistent=true` catches up after the server was off. The first run of the role takes a full backup straight away.
 - **Retention** (`vars.yml`): `pgbackrest_retention_full: 2` full backups, `pgbackrest_retention_diff: 6` differentials. WAL is kept back to the oldest full, so point-in-time restore reaches back one to two weeks. pgBackRest expires older backups and WAL after each backup.
-- **Changing archive settings** needs a Postgres restart. The role's handler first parses the whole config with `postgres -C` (a bad value fails the run with the cluster still up), then restarts and waits for `pg_isready`. It also restarts if Postgres is found running without `archive_mode` (for example after an earlier run failed before its handler ran).
+- **Changing archive settings** works like the other Postgres settings, see [Changing Postgres settings](#changing-postgres-settings).
 - **Rebuilding `db`** works as before: the cluster on `db-data` is adopted, the role reinstalls pgBackRest, rewrites the configs, restarts Postgres with archiving on, and finds the stanza already in Garage (same cluster, same system id).
 
 Day to day (in `db` as `postgres`):
@@ -348,7 +447,32 @@ incus exec db -- systemctl start postgresql@18-main
 incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
 ```
 
-`--delta` reuses the files that are already right instead of emptying the data directory first. If the data volume itself is gone, recreate it with `ansible-playbook site.yml --tags database`, stop Postgres, empty `/var/lib/postgresql/18/main` and restore without `--delta`. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+`--delta` reuses the files that are already right instead of emptying the data directory first. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+
+### Restore after losing the `db-data` volume
+
+1. Make a new container and volume. This run is **expected to fail** at "Check the repository and WAL archiving", with `ERROR: [028]: backup and archive info files exist but do not match the database`: the new, empty cluster isn't the one in the backups. The backups are left alone.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ```
+
+2. Replace the empty cluster with the latest backup and all archived WAL:
+
+   ```bash
+   incus exec db -- systemctl stop postgresql@18-main
+   incus exec db -- find /var/lib/postgresql/18/main -mindepth 1 -delete
+   incus exec db -- runuser -u postgres -- pgbackrest --stanza=main restore
+   incus exec db -- systemctl start postgresql@18-main
+   incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
+   ```
+
+3. Apply the role again. The first run stopped before it installed the nightly backup timer, so without this there are no new backups.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ansible-playbook verify.yml --tags database
+   ```
 
 ### Point-in-time restore
 

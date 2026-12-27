@@ -1,0 +1,27 @@
+name: Test target
+description: Turn this runner into a throwaway homeserver, run a test on it, and print its state if that fails or hangs.
+inputs:
+  test:
+    description: The script to run, such as tests/integration/base.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/test-tools
+
+    - shell: bash
+      run: tests/target/prepare && tests/target/space
+
+    - shell: bash
+      run: '"$TEST"'
+      env:
+        TEST: ${{ inputs.test }}
+
+    - if: always()
+      shell: bash
+      run: tests/target/space
+
+    # Cancelled: also when the job ran out of time.
+    - if: failure() || cancelled()
+      shell: bash
+      run: tests/target/diagnose

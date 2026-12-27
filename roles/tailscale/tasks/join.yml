@@ -4,7 +4,8 @@
   ansible.builtin.command: tailscale status --json
   register: tailscale_status_raw
   changed_when: false
-  # rc is non-zero while logged out; the JSON still says why.
+  check_mode: false
+  # Works while logged out too (unlike plain `tailscale status`).
   failed_when: tailscale_status_raw.stdout | length == 0
 
 - name: Parse Tailscale status

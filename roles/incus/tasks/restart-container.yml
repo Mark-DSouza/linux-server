@@ -1,0 +1,20 @@
+# Restart a service container for its new settings, for the roles that have one:
+#   import_role: {name: incus, tasks_from: restart-container.yml}
+#   when: <a setting changed, or the container still has user.needs_restart>
+# with restart_container, restart_units (its service, may be a pattern) and
+# restart_process (the name of the service's processes). The script does nothing
+# without user.needs_restart=true in the container's config, so set that together
+# with the settings. It stays until the restart is done: if a run is cut off, or
+# the service doesn't stop cleanly, the next run tries again.
+- name: Restart {{ restart_container }} for its new settings
+  ansible.builtin.script:
+    cmd: >-
+      restart-container.sh {{ restart_container }} {{ restart_units | quote }} {{ restart_process }}
+      {{ incus_container_stop_timeout }} {{ incus_service_stop_timeout }}
+  register: restart_container_result
+  changed_when: true
+
+- name: Say that the restart of {{ restart_container }} was forced
+  ansible.builtin.debug:
+    msg: "{{ restart_container_result.stdout_lines }}"
+  when: "'forced' in restart_container_result.stdout | default('')"

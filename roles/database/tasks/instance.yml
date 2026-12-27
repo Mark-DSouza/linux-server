@@ -2,6 +2,7 @@
   ansible.builtin.command: incus storage volume show {{ db_storage_pool }} {{ db_data_volume }}
   register: db_volume_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ db_data_volume }} storage volume
@@ -13,6 +14,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ db_instance }}
   register: db_instance_query
   changed_when: false
+  check_mode: false
   failed_when: false
 
 # security.nesting: Ubuntu 26.04's systemd starts its services in their own
@@ -33,7 +35,10 @@
   ansible.builtin.command: incus query /1.0/instances/{{ db_instance }}
   register: db_instance_query
   changed_when: false
+  check_mode: false
 
+# user.needs_restart is ours: it's set together with each setting that needs a
+# restart, and stays until the restart below is done, also if this run is cut off.
 - name: Set the {{ db_instance }} container's config
   vars:
     db_config: "{{ (db_instance_query.stdout | from_json).config }}"
@@ -41,7 +46,8 @@
       boot.autostart: "true"
       limits.memory: "{{ db_memory_limit }}"
       security.nesting: "true"
-  ansible.builtin.command: incus config set {{ db_instance }} {{ item.key }}={{ item.value }}
+  ansible.builtin.command: >-
+    incus config set {{ db_instance }} {{ item.key }}={{ item.value }} user.needs_restart=true
   loop: "{{ db_instance_config | dict2items }}"
   when: db_config[item.key] | default('') != item.value
   register: db_config_set
@@ -50,7 +56,8 @@
 - name: Give {{ db_instance }} the fixed address {{ db_address }}
   vars:
     db_eth0: "{{ (db_instance_query.stdout | from_json).devices.eth0 | default(none) }}"
-  ansible.builtin.command: >-
+  ansible.builtin.shell: >-
+    incus config set {{ db_instance }} user.needs_restart=true &&
     incus config device {{ (db_eth0 is none) | ternary('override', 'set') }}
     {{ db_instance }} eth0 ipv4.address={{ db_address }}
   when: db_eth0 is none or db_eth0['ipv4.address'] | default('') != db_address
@@ -66,17 +73,29 @@
   when: "'pgdata' not in db_devices"
   changed_when: true
 
-- name: Restart {{ db_instance }} for its new address or config
-  ansible.builtin.command: incus restart {{ db_instance }}
-  when:
-    - db_address_set is changed or db_config_set is changed
-    - (db_instance_query.stdout | from_json).status == 'Running'
-  changed_when: true
-  timeout: 600
+# A command that ran has `cmd` in its result, and so has one that a dry run left
+# out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
+- name: Decide whether {{ db_instance }} has to restart
+  ansible.builtin.set_fact:
+    db_needs_restart: >-
+      {{ ([db_address_set] + db_config_set.results) | selectattr('cmd', 'defined') | list | length > 0
+         or (db_instance_query.stdout | from_json).config['user.needs_restart'] is defined }}
+
+- name: Restart for new settings
+  vars:
+    restart_container: "{{ db_instance }}"
+    restart_units: postgresql@*.service
+    restart_process: postgres
+  ansible.builtin.import_role:
+    name: incus
+    tasks_from: restart-container.yml
+  when: db_needs_restart
 
 - name: Start {{ db_instance }}
   ansible.builtin.command: incus start {{ db_instance }}
-  when: (db_instance_query.stdout | from_json).status != 'Running'
+  when:
+    - not db_needs_restart
+    - (db_instance_query.stdout | from_json).status != 'Running'
   changed_when: true
   timeout: 600
 

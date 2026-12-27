@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose.
+set -x
+# What a hanging test is waiting for, usually apt.
+ps --ppid 2 -p 2 --deselect -o pid,etime,stat,args --forest | cut -c1-200
+fuser --verbose /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock
+ls -l --time-style=full-iso /var/cache/apt/archives/partial
+ss -tnp state established
+tail --lines=50 /var/log/apt/history.log
+systemctl list-timers --no-pager 'apt-*'
+systemctl --failed --no-pager
+systemctl status --no-pager --lines=5 ssh ufw systemd-logind unattended-upgrades \
+  apt-daily-upgrade.timer systemd-zram-setup@zram0
+ufw status verbose
+ufw show added
+iptables -S
+sshd -T | grep -E '^(permitrootlogin|passwordauthentication|pubkeyauthentication) '
+ss -tlnp
+swapon --show
+free -m
+df -h /
+journalctl --no-pager --lines=100 --unit=ssh --unit='ssh@*'
+journalctl --no-pager --lines=1000 --boot | grep -v 'pam_unix(sudo:session)'

@@ -75,32 +75,19 @@
     path: /etc/postgresql/{{ db_pg_version }}/main/postgresql.conf
   register: db_cluster_conf
 
+- name: Check for a cluster that an interrupted rebuild set aside
+  ansible.builtin.stat:
+    path: "{{ db_data_path }}/{{ db_pg_version }}/main.adopt"
+  register: db_cluster_set_aside
+
 # No config for the cluster: a new container. If the volume already holds a
-# cluster (a rebuild), set it aside, let pg_createcluster write Debian's
-# standard config with a throwaway cluster, then put the real data back in
-# its place. (pg_createcluster's own adoption needs the config files inside
-# the data directory, which Debian never keeps there.) The templates below
-# then add this role's settings, exactly as on the first build.
+# cluster (a rebuild), it gets Debian's standard config, and its data stays as
+# it is. The templates below then add this role's settings, exactly as on the
+# first build.
 - name: Create the {{ db_pg_version }}/main cluster, or adopt the one on the volume
-  ansible.builtin.shell: |
-    set -eu
-    data={{ db_data_path }}/{{ db_pg_version }}/main
-    rm -rf /etc/postgresql/{{ db_pg_version }}/main
-    if [ -e "$data/PG_VERSION" ] || [ -e "$data.adopt/PG_VERSION" ]; then
-      [ -e "$data.adopt" ] || mv "$data" "$data.adopt"
-      rm -rf "$data"
-      pg_createcluster {{ db_pg_version }} main
-      rm -rf "$data"
-      mv "$data.adopt" "$data"
-      echo adopted
-    else
-      pg_createcluster {{ db_pg_version }} main
-      echo created
-    fi
-  args:
-    executable: /bin/bash
-  when: not db_cluster_conf.stat.exists
-  register: db_cluster_create
+  ansible.builtin.script:
+    cmd: cluster.sh {{ db_pg_version }} {{ db_data_path }}
+  when: not db_cluster_conf.stat.exists or db_cluster_set_aside.stat.exists
   changed_when: true
 
 - name: Tune PostgreSQL for small RAM
@@ -110,7 +97,7 @@
     owner: postgres
     group: postgres
     mode: "0644"
-  notify: Restart PostgreSQL
+  notify: apply postgresql settings
 
 - name: Allow scram-sha-256 logins from {{ db_hba_networks | join(', ') }}
   ansible.builtin.template:
@@ -119,7 +106,7 @@
     owner: postgres
     group: postgres
     mode: "0640"
-  notify: Restart PostgreSQL
+  notify: apply postgresql settings
 
 - name: Start PostgreSQL now and at boot
   ansible.builtin.systemd_service:
@@ -127,8 +114,8 @@
     state: started
     enabled: true
 
-- name: Apply PostgreSQL settings
-  ansible.builtin.meta: flush_handlers
+- name: Settings
+  ansible.builtin.import_tasks: settings.yml
 
 - name: Create the declared roles
   become: true

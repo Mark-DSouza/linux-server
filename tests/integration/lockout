@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# The protection against a run locking the owner out works, and ports that are no
+# longer declared close. Which rule forms count as admitting a session is up to
+# the unit tests.
+# The scenario: the home network moved, so lan_subnet changed and the base
+# role's SSH rule for the old network is stale. Whether that rule may go depends
+# on who still uses it.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+old_lan=198.51.100.96/28   # has the client's own address
+new_lan=198.51.100.128/28  # has neither of the client's addresses
+client=198.51.100.100      # where the client's new connections come from
+ansible_from=198.51.100.200 # where Ansible's connection comes from, a second address
+rollback=homeserver-ufw-rollback.service
+
+# --- What the client sees
+
+# open, blocked (no answer at all, as from ufw) or closed (refused)
+port() {
+  local status=0
+  tests/target/from-lan timeout 5 bash -c "</dev/tcp/$TARGET_ADDRESS/$1" 2>/dev/null || status=$?
+  case $status in
+    0) echo open ;;
+    124) echo blocked ;;
+    *) echo closed ;;
+  esac
+}
+# Prints yes if a new SSH connection from this address gets in.
+login_from() {
+  tests/target/from-lan ssh -o BatchMode=yes -o ConnectTimeout=5 -o BindAddress="$1" \
+    "root@$TARGET_ADDRESS" echo yes || echo no
+}
+# An SSH session that stays open. Prints the session's client port, which
+# would differ if ssh had to connect again.
+session=$TARGET_STATE/session
+open_session() {
+  tests/target/from-lan ssh -fNM -S "$session" -o BatchMode=yes -o ConnectTimeout=15 \
+    "root@$TARGET_ADDRESS" >/dev/null 2>&1
+}
+in_session() {
+  # shellcheck disable=SC2016 # for the server's shell
+  tests/target/from-lan timeout 15 ssh -S "$session" -o BatchMode=yes -o ConnectTimeout=5 \
+    "root@$TARGET_ADDRESS" 'echo "$SSH_CONNECTION"' | cut -d ' ' -f 2
+}
+
+# --- What the server says
+
+ufw_is() { sudo ufw status | sed -n 's/^Status: //p'; }
+sessions_from() { ss -Htn state established '( sport = :22 )' | grep -cF " $1:" || true; }
+# Whether the rollback timer has gone off: ufw's own words, from the timer's unit.
+rollback_ran() {
+  local journal
+  sudo journalctl --sync
+  journal=$(sudo journalctl --quiet --no-pager --unit "$rollback")
+  if [[ $journal == *"Firewall stopped and disabled"* ]]; then echo yes; else echo no; fi
+}
+
+# --- Applying the base role's firewall
+
+firewall() { # firewall <name> <lan_subnet> [<more arguments>]
+  local name=$1 subnet=$2
+  shift 2
+  playbook "$name" site.yml --tags firewall --skip-tags tailscale,incus -e "lan_subnet=$subnet" "$@"
+}
+# The same, with the client as the control node, so that Ansible's connection
+# passes through ufw as it does from WSL. Ansible is bound to one address, while
+# the role's check that a new SSH connection works comes from the other. That is
+# a control node that changed networks after Ansible connected.
+firewall_from_lan() (
+  # Replaces the command that lib.sh's playbook runs.
+  ansible-playbook() {
+    local settings
+    mapfile -t settings < <(env | grep -E '^(ANSIBLE|TARGET)_')
+    tests/target/from-lan env "${settings[@]}" ANSIBLE_SSH_COMMON_ARGS="-o BindAddress=$ansible_from" \
+      ANSIBLE_SSH_CONTROL_PATH_DIR="$TARGET_STATE/cp" "$(type -P ansible-playbook)" "$@"
+  }
+  firewall "$@"
+)
+
+# --- The scenario's machines: a server with three more ports listening, and a
+# client with two addresses. The client's own address stays the default.
+sudo ip -n lan-client address add "$ansible_from/24" dev eth0
+files=$(mktemp -d)
+listeners=()
+trap 'kill "${listeners[@]}"' EXIT
+for port in 8081 8082 8083; do
+  python3 -m http.server --bind "$TARGET_ADDRESS" --directory "$files" "$port" >/dev/null 2>&1 &
+  listeners+=($!)
+done
+for port in 8081 8082 8083; do
+  timeout 15 bash -c "until (</dev/tcp/$TARGET_ADDRESS/$port) 2>/dev/null; do sleep 0.2; done" \
+    || fail "Nothing listens on $port"
+done
+
+echo "--- ufw blocks the client unless a rule lets it in"
+firewall before "$old_lan"
+expect "ufw is on" active "$(ufw_is)"
+for port in 8081 8082 8083; do
+  expect "no rule for $port: the client is blocked" blocked "$(port "$port")"
+done
+expect "the old network's rule lets the client in on SSH" yes "$(login_from "$client")"
+expect "no rule lets the client's second address in on SSH" no "$(login_from "$ansible_from")"
+
+# Rules an earlier version of the roles could have left, and one added by hand.
+sudo ufw allow from "$ansible_from" to any port 22 proto tcp comment 'base: SSH, no longer declared'
+sudo ufw allow 8081/tcp comment 'base: no longer declared'
+sudo ufw allow 8082/tcp comment 'tailscale: declared by another role'
+sudo ufw allow 8083/tcp
+for port in 8081 8082 8083; do
+  expect "a rule for $port: the client gets through" open "$(port "$port")"
+done
+expect "a rule lets the client's second address in on SSH" yes "$(login_from "$ansible_from")"
+
+echo "--- The old network's rule is stale, and an open session depends on it"
+open_session
+before=$(in_session)
+firewall_from_lan with-session "$new_lan" -e ufw_rules_rollback_after=30s
+ended=$SECONDS
+
+# Two stale rules are needed: the session's, and the one that lets Ansible itself
+# in. Whatever the wording, the run has to name each rule it keeps.
+output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/with-session.log")
+for address in "$old_lan" "$ansible_from"; do
+  [[ $output == *"allow from $address to any port 22 "* ]] \
+    || fail "the run doesn't say that it keeps the rule for $address"
+done
+echo "ok: the run names the rules it keeps for open sessions"
+expect "the open session is still the same one, and works" "$before" "$(in_session)"
+expect "its machine can log in again" yes "$(login_from "$client")"
+expect "Ansible's address can log in again" yes "$(login_from "$ansible_from")"
+
+expect "the role's other stale rule is deleted" blocked "$(port 8081)"
+expect "another role's rule is left alone" open "$(port 8082)"
+expect "a rule without a role is left alone" open "$(port 8083)"
+
+echo "Waiting until the rollback timer would have gone off"
+sleep $((ended + 35 - SECONDS))
+expect "the timer was cancelled" no "$(rollback_ran)"
+expect "ufw is still on" active "$(ufw_is)"
+expect "ufw still blocks" blocked "$(port 8081)"
+
+echo "--- The session ends, so the rule goes, and new connections fail"
+tests/target/from-lan ssh -S "$session" -O exit "root@$TARGET_ADDRESS"
+timeout 15 bash -c "$(declare -f sessions_from); while [ \"\$(sessions_from $client)\" != 0 ]; do sleep 0.2; done" \
+  || fail "A session from $client is still open"
+
+# The timer has to outlast the role's own attempt to connect, which gives up
+# after 30 seconds. If ufw went off during it, the attempt would succeed.
+if firewall_from_lan locked-out "$new_lan" -e ufw_rules_rollback_after=60s; then
+  fail "the run succeeded although new SSH connections are blocked"
+fi
+expect "Ansible's own connection held, so the run got as far as its check" "" \
+  "$(grep '^unreachable' "$TARGET_STATE/locked-out.tsv" || true)"
+grep -qF "connect to host $TARGET_ADDRESS port 22: Connection timed out" "$TARGET_STATE/locked-out.log" \
+  || fail "the run failed, but not because a new SSH connection was blocked"
+echo "ok: the run fails because a new SSH connection is blocked"
+expect "the client is locked out" blocked "$(port 22)"
+expect "ufw is still on" active "$(ufw_is)"
+expect "the timer hasn't gone off yet" no "$(rollback_ran)"
+
+# From here to the end nothing in this script changes the firewall.
+echo "Waiting for the rollback timer"
+for _ in {1..45}; do
+  [ "$(ufw_is)" = active ] || break
+  sleep 1
+done
+expect "ufw is off" inactive "$(ufw_is)"
+expect "the timer turned it off" yes "$(rollback_ran)"
+expect "the client can log in again" yes "$(login_from "$client")"

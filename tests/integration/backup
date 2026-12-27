@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Backups of the database into Garage on a throwaway server: the pgbackrest role
+# applies on top of garage and database, a second run changes nothing, and verify
+# backs up and restores to a point in time. Backups carry on after the db container
+# is rebuilt, and after both containers restart for new settings (container-restart).
+# Settings that Postgres rejects never cause a restart, verify notices settings that
+# aren't in use, and the next run applies them.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
+# verify checks that its scratch cluster is gone, but not its rows.
+verify_backups() {
+  tests/target/verify "$1"
+  expect "verify left no rows behind" "" "$(postgres "select to_regclass('verify_pgbackrest')")"
+}
+
+tests/target/packaged-incus-client
+tests/target/apply --twice base,incus,garage,database
+verify_backups database
+
+# --- The db container is deleted and rebuilt
+
+before=$(backups)
+[ "$(wc -l <<<"$before")" -ge 2 ] || fail "Expected the role's first backup and verify's, got: $before"
+~/.local/bin/incus delete --force homeserver:db
+tests/target/apply database
+
+expect "the same backups are listed after the rebuild, and no others" "$before" "$(backups)"
+# Includes archiving, and a restore from a new incremental backup. That one builds
+# on the full backup from before the rebuild.
+verify_backups pgbackrest
+
+# The nightly backup, as the timer starts it: full (F) or differential (D),
+# where verify's are incremental.
+before=$(backups)
+in_db systemctl start pgbackrest-backup.service
+after=$(backups)
+expect "the earlier backups are still listed" "$before" "$(head -n -1 <<<"$after")"
+[[ $(tail -n 1 <<<"$after") == *[FD] ]] || fail "The nightly backup service made no backup: $after"
+echo "ok: the nightly backup service made a new backup"
+
+# --- Restarts of both containers for new settings
+
+tests/integration/container-restart
+verify_backups garage,pgbackrest
+
+# --- Settings that Postgres rejects, and what a rejected run leaves behind
+
+in_use() { postgres "select string_agg(setting, ' ' order by name) from pg_settings where name in ('archive_timeout', 'max_connections')"; }
+started() { postgres "select pg_postmaster_start_time()"; }
+verify_settings() { # verify_settings <what this shows> pass|<the check that must fail>
+  local got=pass
+  playbook settings verify.yml --tags postgres_config \
+    || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/settings.tsv")
+  expect "$1" "$2" "$got"
+}
+conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
+cluster=postgresql@$(in_db ls /etc/postgresql)-main
+
+# Postgres uses other values than the roles want: one from each role, and only
+# max_connections needs a restart. Another file has a value that would keep
+# Postgres from starting.
+in_db sed -i 's/^max_connections = .*/max_connections = 25/' "$conf_d/10-homeserver.conf"
+in_db sed -i 's/^archive_timeout = .*/archive_timeout = 5min/' "$conf_d/20-pgbackrest.conf"
+in_db systemctl restart "$cluster"
+expect "before: Postgres uses the other values" "300 25" "$(in_use)"
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+before=$(started)
+
+rejected() { # rejected <tag> <the task that writes the role's settings>
+  if playbook "rejected-$1" site.yml --tags "$1"; then fail "$1: the run succeeded although Postgres can't read its config"; fi
+  expect "$1: the role changed its settings" changed "$(outcome "rejected-$1" "$2")"
+  expect "$1: the check rejected the config" failed "$(outcome "rejected-$1" "Check the PostgreSQL config")"
+  expect "$1: the reload was skipped" skipped "$(outcome "rejected-$1" "Reload PostgreSQL")"
+  expect "$1: the restart was skipped" skipped "$(outcome "rejected-$1" "Restart PostgreSQL")"
+  expect "$1: Postgres was not restarted" "$before" "$(started)"
+  expect "$1: Postgres still uses its old settings" "300 25" "$(in_use)"
+}
+rejected database "Tune PostgreSQL for small RAM"
+rejected pgbackrest "Turn on WAL archiving to pgBackRest"
+verify_settings "verify notices the invalid value" check_db_settings_in_use
+
+# The files are right now, and Postgres still doesn't use them.
+in_db rm "$conf_d/99-test.conf"
+verify_settings "verify notices settings that aren't in use" check_db_settings_in_use
+tests/target/apply --twice database
+expect "the next run applies them" "900 30" "$(in_use)"
+[ "$(started)" != "$before" ] || fail "max_connections changed without a restart"
+verify_settings "verify accepts the settings once they are in use" pass
+
+# A run that is cut off after it wrote a setting that needs no restart.
+in_db sed -i 's/^archive_timeout = .*/archive_timeout = 5min/' "$conf_d/20-pgbackrest.conf"
+in_db systemctl reload "$cluster"
+sleep 2 # Postgres knows only the second in which a file changed
+expect "before: Postgres uses the other value" "300 30" "$(in_use)"
+in_db sed -i 's/^archive_timeout = .*/archive_timeout = 15min/' "$conf_d/20-pgbackrest.conf"
+before=$(started)
+verify_settings "verify notices a setting that only needs a reload" check_db_settings_in_use
+tests/target/apply pgbackrest
+expect "the next run applies it" "900 30" "$(in_use)"
+expect "without a restart" "$before" "$(started)"
+verify_settings "verify accepts it then" pass

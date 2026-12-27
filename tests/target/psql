@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Use a declared database as an app would: tests/target/psql <database> <psql arguments>...
+# Connects from the control node with the psql that the database role installed, as
+# the owner, who has the database's name. Prints bare values, columns separated
+# by |, and fails on the first SQL error.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+database=$1
+shift
+PGPASSWORD=$(awk -v name="vault_db_password_$database" '$1 == name {print $2}' "$TARGET_STATE/secrets")
+[ -n "$PGPASSWORD" ] || { echo "No password for $database in the secrets" >&2; exit 1; }
+export PGPASSWORD
+exec ~/.local/bin/psql "host=10.77.0.20 dbname=$database user=$database connect_timeout=15" \
+  --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 "$@"

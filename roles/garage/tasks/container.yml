@@ -5,6 +5,7 @@
   ansible.builtin.command: incus storage volume show {{ garage_pool }} {{ garage_volume }}
   register: garage_volume_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ garage_volume }} storage volume
@@ -16,6 +17,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
   register: garage_instance_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ garage_instance }} container from {{ garage_image }}
@@ -31,11 +33,15 @@
   ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
   register: garage_instance_now
   changed_when: false
+  check_mode: false
 
+# user.needs_restart is ours: it's set together with each setting that needs a
+# restart, and stays until the restart below is done, also if this run is cut off.
 - name: Set the memory limit, autostart and nesting
   vars:
     current: "{{ (garage_instance_now.stdout | from_json).config }}"
-  ansible.builtin.command: incus config set {{ garage_instance }} {{ item.key }}={{ item.value }}
+  ansible.builtin.command: >-
+    incus config set {{ garage_instance }} {{ item.key }}={{ item.value }} user.needs_restart=true
   loop: "{{ garage_instance_config | dict2items }}"
   loop_control:
     label: "{{ item.key }}={{ item.value }}"
@@ -46,7 +52,8 @@
 - name: Give eth0 the fixed address {{ garage_ipv4 }}
   vars:
     eth0: "{{ (garage_instance_now.stdout | from_json).devices.eth0 | default({}) }}"
-  ansible.builtin.command: >-
+  ansible.builtin.shell: >-
+    incus config set {{ garage_instance }} user.needs_restart=true &&
     incus config device {{ (eth0 | length > 0) | ternary('set', 'override') }}
     {{ garage_instance }} eth0 ipv4.address={{ garage_ipv4 }}
   when: eth0['ipv4.address'] | default('') != garage_ipv4
@@ -63,16 +70,29 @@
     data != {'type': 'disk', 'pool': garage_pool, 'source': garage_volume, 'path': '/var/lib/garage'}
   changed_when: true
 
-- name: Restart the container for its new settings
-  ansible.builtin.command: incus restart {{ garage_instance }}
-  when:
-    - garage_eth0_changed is changed or garage_config_changed is changed
-    - (garage_instance_now.stdout | from_json).status == 'Running'
-  changed_when: true
+# A command that ran has `cmd` in its result, and so has one that a dry run left
+# out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
+- name: Decide whether {{ garage_instance }} has to restart
+  ansible.builtin.set_fact:
+    garage_needs_restart: >-
+      {{ ([garage_eth0_changed] + garage_config_changed.results) | selectattr('cmd', 'defined') | list | length > 0
+         or (garage_instance_now.stdout | from_json).config['user.needs_restart'] is defined }}
+
+- name: Restart for new settings
+  vars:
+    restart_container: "{{ garage_instance }}"
+    restart_units: garage.service
+    restart_process: garage
+  ansible.builtin.import_role:
+    name: incus
+    tasks_from: restart-container.yml
+  when: garage_needs_restart
 
 - name: Start the {{ garage_instance }} container
   ansible.builtin.command: incus start {{ garage_instance }}
-  when: (garage_instance_now.stdout | from_json).status != 'Running'
+  when:
+    - not garage_needs_restart
+    - (garage_instance_now.stdout | from_json).status != 'Running'
   changed_when: true
 
 - name: Wait until the container is up and resolves names

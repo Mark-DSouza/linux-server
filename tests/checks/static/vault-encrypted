@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Every version of a Vault file, in the working tree and in each commit, is
+# encrypted: a pushed plaintext commit is a leak even if a later one fixes it.
+# Never prints the contents.
+set -euo pipefail
+
+main=inventory/group_vars/all/vault.yml
+files=(':(glob)**/vault.yml' ':(glob)**/vault.yaml')
+status=0
+
+# The ansible-vault format: a header, then nothing but hex.
+encrypted() {
+  awk 'NR == 1 { if ($0 !~ /^\$ANSIBLE_VAULT;[0-9.]+;AES256(;[^;]+)?$/) bad = 1; next }
+       $0 !~ /^[0-9a-f]+$/ { bad = 1 }
+       END { exit (bad || NR < 2) }'
+}
+
+report() {
+  echo "Not encrypted with ansible-vault: $1"
+  status=1
+}
+
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  echo "This is a shallow clone, so older commits can't be checked."
+  exit 1
+fi
+if [ ! -f "$main" ]; then
+  echo "$main is missing."
+  exit 1
+fi
+
+while IFS= read -r -d '' path; do
+  [ ! -f "$path" ] || encrypted <"$path" || report "$path"
+done < <(git ls-files -z --cached --others --exclude-standard -- "${files[@]}")
+
+while read -r commit; do
+  while IFS= read -r -d '' path; do
+    git cat-file blob "$commit:$path" | encrypted || report "$path in commit $commit"
+  done < <(git diff-tree -z -r -m --root --no-commit-id --name-only --diff-filter=d "$commit" -- "${files[@]}")
+done < <(git rev-list --full-history HEAD -- "${files[@]}")
+
+exit "$status"
