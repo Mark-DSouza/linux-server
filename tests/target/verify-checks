@@ -6,7 +6,7 @@
 
 # --- access
 check_root_key_login
-check_root_password_refused
+check_root_refused_without_key
 check_root_password_disabled_in_sshd
 check_mark_key_login
 check_mark_password_offered

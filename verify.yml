@@ -28,15 +28,17 @@
       changed_when: false
       failed_when: check_root_key_login.rc != 0 or check_root_key_login.stdout != 'root'
 
-    - name: "access: root password login is refused"
+    # In BatchMode ssh never sends a password, so this doesn't show that one would be
+    # refused. The next check and check_sshd_config_loaded do, from sshd's config.
+    - name: "access: root is refused without a key"
       delegate_to: localhost
       ansible.builtin.command: >-
         ssh {{ ssh_opts }} -o BatchMode=yes
         -o PubkeyAuthentication=no -o PreferredAuthentications=password
         root@{{ target }} true
-      register: check_root_password_refused
+      register: check_root_refused_without_key
       changed_when: false
-      failed_when: check_root_password_refused.rc == 0 or 'Permission denied' not in check_root_password_refused.stderr
+      failed_when: check_root_refused_without_key.rc == 0 or 'Permission denied' not in check_root_refused_without_key.stderr
 
     - name: "access: sshd does not permit root password login (effective config for a LAN client)"
       ansible.builtin.shell: >-

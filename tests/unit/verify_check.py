@@ -13,11 +13,13 @@ def run_check(root, name, cases):
     """Whether the check whose name starts with `name` passes, for each case.
 
     A case is a list of fake commands, each (command, its expected arguments, its
-    output, its exit status), and the settings to change. One playbook runs them
-    all in `root`, as this user on this machine.
+    output, its exit status), and the settings to change. A command that fails
+    prints its output as errors. One playbook runs them all in `root`, as this user
+    on this machine.
     """
     plays = yaml.safe_load((REPO / "verify.yml").read_text())
-    [task] = [t for play in plays for t in walk(play.get("tasks")) if t.get("name", "").startswith(name)]
+    [(play_vars, task)] = [
+        (play.get("vars", {}), t) for play in plays for t in walk(play.get("tasks")) if t.get("name", "").startswith(name)]
 
     plays = []
     for number, (commands, settings) in enumerate(cases):
@@ -27,13 +29,14 @@ def run_check(root, name, cases):
             (fakes / f"{command}.out").write_text(output + "\n" if output else "")
             (fakes / command).write_text(
                 f"#!/bin/sh\n[ \"$*\" = \"{args}\" ] || {{ touch \"$0.misused\"; exit 64; }}\n"
-                f"cat \"$0.out\"\nexit {status}\n")
+                f"cat \"$0.out\" {'>&2' if status else ''}\nexit {status}\n")
             (fakes / command).chmod(0o755)
         (fakes / "settings.yml").write_text(yaml.safe_dump(settings))
         plays.append({
             "hosts": "localhost",
             "gather_facts": False,
             "ignore_errors": True,
+            "vars": play_vars,
             "vars_files": [str(REPO / "inventory/group_vars/all/vars.yml"), str(fakes / "settings.yml")],
             "environment": {"PATH": f"{fakes}:{os.environ['PATH']}"},
             "tasks": [task],
