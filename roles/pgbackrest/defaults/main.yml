@@ -1,0 +1,26 @@
+# pgBackRest in the db container. The stanza, bucket, repository path,
+# schedule and retention are in inventory/group_vars/all/vars.yml (verify
+# uses them too).
+pgbackrest_config: /etc/pgbackrest/pgbackrest.conf
+# Garage's S3 endpoint is plain HTTP on the bridge (garage_s3_endpoint);
+# pgBackRest 2.58+ connects without TLS when the endpoint starts with http://.
+pgbackrest_s3_key: "{{ garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first }}"
+pgbackrest_s3_scheme: "{{ garage_s3_endpoint | urlsplit('scheme') }}"
+pgbackrest_s3_host: "{{ garage_s3_endpoint | urlsplit('hostname') }}"
+pgbackrest_s3_port: "{{ garage_s3_endpoint | urlsplit('port') }}"
+
+# Postgres settings for WAL archiving, written to conf.d/20-pgbackrest.conf
+# (after the database role's 10-homeserver.conf).
+pgbackrest_pg_settings:
+  wal_level: replica
+  archive_mode: "on"
+  archive_command: "'pgbackrest --stanza={{ pgbackrest_stanza }} archive-push %p'"
+  # Close and archive a partly filled WAL segment after this long, which
+  # bounds how much recent work a restore can lose. An idle server doesn't
+  # switch segments, so this costs nothing when nothing is written.
+  archive_timeout: 15min
+
+# If Garage is unreachable, WAL piles up in pg_wal. Past this size
+# pgBackRest drops it (breaking point-in-time restore until the next full
+# backup) rather than fill the disk shared with every other instance.
+pgbackrest_archive_push_queue_max: 4GiB

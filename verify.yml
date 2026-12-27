@@ -1,0 +1,1125 @@
+# Acceptance checks, run from WSL against the live server:
+#   ansible-playbook verify.yml
+# Each check is a named task; a failure names the capability that broke.
+# Register each check's result as check_<name> so the summary picks it up.
+# Checks observe behaviour from the outside wherever possible.
+
+- name: "Verify: access"
+  hosts: homeserver
+  gather_facts: false
+  tags: [base, ssh]
+  # Run every check even if one fails; the summary play reports them all.
+  ignore_errors: true
+  vars:
+    target: "{{ ansible_host }}"
+    ssh_opts: >-
+      -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+  tasks:
+    - name: "access: root can log in with the WSL key"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        root@{{ target }} id -un
+      register: check_root_key_login
+      changed_when: false
+      failed_when: check_root_key_login.rc != 0 or check_root_key_login.stdout != 'root'
+
+    - name: "access: root password login is refused"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PubkeyAuthentication=no -o PreferredAuthentications=password
+        root@{{ target }} true
+      register: check_root_password_refused
+      changed_when: false
+      failed_when: check_root_password_refused.rc == 0 or 'Permission denied' not in check_root_password_refused.stderr
+
+    - name: "access: sshd does not permit root password login (effective config for a LAN client)"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        sshd -T -C user=root,host=lan-client,addr=192.168.0.100
+        | grep '^permitrootlogin '
+      args:
+        executable: /bin/bash
+      register: check_root_password_disabled_in_sshd
+      changed_when: false
+      failed_when: >-
+        check_root_password_disabled_in_sshd.rc != 0 or
+        check_root_password_disabled_in_sshd.stdout not in
+        ['permitrootlogin prohibit-password', 'permitrootlogin without-password', 'permitrootlogin no']
+
+    - name: "access: mark can log in with the WSL key"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        mark@{{ target }} id -un
+      register: check_mark_key_login
+      changed_when: false
+      failed_when: check_mark_key_login.rc != 0 or check_mark_key_login.stdout != 'mark'
+
+    - name: "access: sshd offers password login to mark"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        sshd -T -C user=mark,host=lan-client,addr=192.168.0.100
+        | grep '^passwordauthentication '
+      args:
+        executable: /bin/bash
+      register: check_mark_password_offered
+      changed_when: false
+      failed_when: >-
+        check_mark_password_offered.rc != 0 or
+        check_mark_password_offered.stdout != 'passwordauthentication yes'
+
+    - name: "access: mark can sudo to root"
+      ansible.builtin.command: sudo -l -U mark
+      register: check_mark_sudo
+      changed_when: false
+      failed_when: >-
+        check_mark_sudo.rc != 0 or '(ALL : ALL) ALL' not in check_mark_sudo.stdout
+
+- name: "Verify: firewall"
+  hosts: homeserver
+  gather_facts: false
+  tags: [base, firewall]
+  ignore_errors: true
+  tasks:
+    - name: "firewall: ufw is active and denies incoming by default"
+      ansible.builtin.command: ufw status verbose
+      register: check_ufw_active_default_deny
+      changed_when: false
+      failed_when: >-
+        'Status: active' not in check_ufw_active_default_deny.stdout or
+        'deny (incoming)' not in check_ufw_active_default_deny.stdout
+
+    - name: "firewall: SSH is allowed only from the home network and Tailscale"
+      vars:
+        ssh_rules: >-
+          {{ check_ufw_active_default_deny.stdout_lines
+             | select('match', '^(22|OpenSSH|22/tcp)[ (]')
+             | list }}
+      ansible.builtin.assert:
+        that:
+          - ssh_rules | length > 0
+          - >-
+            ssh_rules
+            | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$')
+            | reject('search', ' on ' ~ (tailscale_interface | regex_escape) ~ '\s+ALLOW IN\s+Anywhere( \(v6\))?(\s+#.*)?$')
+            | list | length == 0
+        fail_msg: "Unexpected SSH rules: {{ ssh_rules }}"
+        quiet: true
+      register: check_ufw_ssh_lan_and_tailscale_only
+
+    # Rules are declarative: each one carries its role's comment prefix, so a
+    # rule nobody declares (left over, or added by hand) shows up here.
+    - name: "firewall: every ufw rule is declared by a role"
+      ansible.builtin.command: ufw show added
+      register: check_ufw_rules_all_declared
+      changed_when: false
+      failed_when: >-
+        check_ufw_rules_all_declared.stdout_lines
+        | select('match', '^ufw ')
+        | reject('search', " comment '(base|incus|tailscale): [^']*'$")
+        | list | length > 0
+
+- name: "Verify: tailscale"
+  hosts: homeserver
+  gather_facts: false
+  tags: [tailscale]
+  ignore_errors: true
+  vars:
+    ssh_opts: >-
+      -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+    # The node as the server itself sees it (empty if tailscale isn't there).
+    ts_self: "{{ (ts_status.stdout | default('{}', true) | from_json).Self | default({}) }}"
+    ts_ipv4: "{{ ts_self.TailscaleIPs | default([]) | select('match', '^100\\.') | first | default('') }}"
+  tasks:
+    - name: "tailscale: read the node status on the server"
+      ansible.builtin.command: tailscale status --json
+      register: ts_status
+      changed_when: false
+      failed_when: false
+
+    - name: "tailscale: node is logged in and running as {{ tailscale_hostname }}"
+      ansible.builtin.assert:
+        that:
+          - ts_status.rc == 0
+          - (ts_status.stdout | from_json).BackendState == 'Running'
+          - ts_self.HostName == tailscale_hostname
+          - ts_ipv4 | length > 0
+        fail_msg: >-
+          tailscale status rc={{ ts_status.rc }},
+          state={{ (ts_status.stdout | default('{}', true) | from_json).BackendState | default('none') }},
+          hostname={{ ts_self.HostName | default('none') }}
+        quiet: true
+      register: check_tailscale_node_up
+
+    - name: "tailscale: the tailnet (from WSL/Windows) sees {{ tailscale_hostname }} online"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ tailscale_local_cli }}", status, --json]
+      register: check_tailnet_sees_homeserver
+      changed_when: false
+      failed_when: >-
+        check_tailnet_sees_homeserver.rc != 0 or
+        (check_tailnet_sees_homeserver.stdout | from_json).Peer | default({}) | dict2items
+        | map(attribute='value')
+        | selectattr('HostName', 'equalto', tailscale_hostname)
+        | selectattr('Online')
+        | list | length == 0
+
+    - name: "tailscale: root can SSH to the node's Tailscale address from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        ssh {{ ssh_opts }} -o BatchMode=yes
+        -o PreferredAuthentications=publickey
+        root@{{ ts_ipv4 | default('tailscale-ip-unknown', true) }}
+        'echo "$SSH_CONNECTION"'
+      register: check_ssh_over_tailscale
+      changed_when: false
+      # The server end of the connection must be its Tailscale address.
+      failed_when: >-
+        check_ssh_over_tailscale.rc != 0 or
+        (check_ssh_over_tailscale.stdout.split() | default(['', '', ''], true))[2] | default('') != ts_ipv4
+
+    - name: "tailscale: the server advertises the Incus subnet {{ incus_bridge_subnet }}"
+      # Only the routes: the full prefs include account details.
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        tailscale debug prefs
+        | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("AdvertiseRoutes") or []))'
+      args:
+        executable: /bin/bash
+      register: check_tailscale_advertises_subnet
+      changed_when: false
+      failed_when: >-
+        check_tailscale_advertises_subnet.rc != 0 or
+        incus_bridge_subnet not in (check_tailscale_advertises_subnet.stdout | from_json)
+
+    - name: "tailscale: IP forwarding is on and persists across reboots"
+      ansible.builtin.shell: >-
+        sysctl -n net.ipv4.ip_forward;
+        grep -hs '^net.ipv4.ip_forward *= *1' /etc/sysctl.d/*.conf | head -n1
+      register: check_ip_forwarding
+      changed_when: false
+      failed_when: >-
+        check_ip_forwarding.stdout_lines | length < 2 or
+        check_ip_forwarding.stdout_lines[0] != '1'
+
+    # Needs the homelab owner to approve the route in the admin console.
+    - name: "tailscale: the tailnet (from WSL/Windows) routes {{ incus_bridge_subnet }} via {{ tailscale_hostname }}"
+      ansible.builtin.assert:
+        that: >-
+          (check_tailnet_sees_homeserver.stdout | default('{}', true) | from_json).Peer | default({}) | dict2items
+          | map(attribute='value')
+          | selectattr('HostName', 'equalto', tailscale_hostname)
+          | map(attribute='PrimaryRoutes') | map('default', [], true) | flatten
+          | select('equalto', incus_bridge_subnet) | list | length > 0
+        fail_msg: >-
+          {{ incus_bridge_subnet }} is not an approved route of {{ tailscale_hostname }}:
+          approve it in the Tailscale admin console (Machines → {{ tailscale_hostname }} → Edit route settings)
+        quiet: true
+      register: check_tailnet_routes_incus_subnet
+
+    - name: "tailscale: read ufw rules"
+      tags: [firewall]
+      ansible.builtin.command: ufw status verbose
+      register: ts_ufw
+      changed_when: false
+
+    - name: "tailscale: ufw allows SSH and the Incus API from Tailscale"
+      tags: [firewall]
+      vars:
+        wanted: "{{ tailscale_ufw_ports | map('regex_replace', '$', '/tcp') | list }}"
+        present: >-
+          {{ ts_ufw.stdout_lines
+             | select('search', ' on ' ~ (tailscale_interface | regex_escape) ~ '\s+ALLOW IN\s+Anywhere')
+             | map('split') | map('first') | unique | list }}
+      ansible.builtin.assert:
+        that: (wanted | sort) == (present | sort)
+        fail_msg: "ufw ports open on {{ tailscale_interface }}: {{ present }}, want {{ wanted }}"
+        quiet: true
+      register: check_ufw_allows_tailscale
+
+    - name: "tailscale: ufw routes Tailscale traffic to the Incus bridge"
+      tags: [firewall]
+      ansible.builtin.assert:
+        that: >-
+          ts_ufw.stdout_lines
+          | select('search', '^Anywhere on incusbr0\s+ALLOW FWD\s+Anywhere on ' ~ (tailscale_interface | regex_escape))
+          | list | length > 0
+        fail_msg: "No ufw route rule from {{ tailscale_interface }} to incusbr0"
+        quiet: true
+      register: check_ufw_routes_tailscale_to_incus
+
+- name: "Verify: host"
+  hosts: homeserver
+  gather_facts: false
+  tags: [base]
+  ignore_errors: true
+  tasks:
+    - name: "host: unattended security upgrades are on, automatic restart is off"
+      ansible.builtin.shell: >-
+        apt-config dump
+        | grep -E '^(APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)|Unattended-Upgrade::(Automatic-Reboot|Allowed-Origins::)) '
+      register: check_unattended_upgrades
+      changed_when: false
+      failed_when: >-
+        check_unattended_upgrades.rc != 0 or
+        'APT::Periodic::Unattended-Upgrade "1";' not in check_unattended_upgrades.stdout or
+        'APT::Periodic::Update-Package-Lists "1";' not in check_unattended_upgrades.stdout or
+        '-security";' not in check_unattended_upgrades.stdout or
+        'Unattended-Upgrade::Automatic-Reboot "false";' not in check_unattended_upgrades.stdout
+
+    - name: "host: the apt upgrade timer is active"
+      ansible.builtin.command: systemctl is-active apt-daily-upgrade.timer
+      register: check_apt_upgrade_timer
+      changed_when: false
+      failed_when: check_apt_upgrade_timer.stdout != 'active'
+
+    - name: "host: a pending restart is announced at login"
+      ansible.builtin.shell: >-
+        test -x /etc/update-motd.d/98-reboot-required &&
+        test -x /usr/lib/update-notifier/update-motd-reboot-required &&
+        grep -Eq '^session\s+optional\s+pam_motd\.so\s+motd=/run/motd\.dynamic' /etc/pam.d/sshd
+      register: check_reboot_notice
+      changed_when: false
+
+    - name: "host: zram swap is active and used before the swap file"
+      ansible.builtin.command: swapon --show=NAME,PRIO --noheadings --raw
+      register: check_zram_swap
+      changed_when: false
+      vars:
+        swaps: "{{ dict(check_zram_swap.stdout_lines | map('split') | list) }}"
+      failed_when: >-
+        check_zram_swap.rc != 0 or
+        '/dev/zram0' not in swaps or '/swap.img' not in swaps or
+        (swaps['/dev/zram0'] | int) <= (swaps['/swap.img'] | int)
+
+    - name: "host: logind ignores the lid (on battery, on AC, docked)"
+      ansible.builtin.shell: >-
+        for p in HandleLidSwitch HandleLidSwitchExternalPower HandleLidSwitchDocked; do
+        echo "$p=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1
+        org.freedesktop.login1.Manager $p)"; done
+      register: check_lid_ignored
+      changed_when: false
+      failed_when: >-
+        check_lid_ignored.rc != 0 or
+        check_lid_ignored.stdout_lines | reject('search', '=s "ignore"$') | list | length > 0
+
+    - name: "host: sleep, suspend and hibernate are disabled"
+      ansible.builtin.shell: >-
+        systemctl is-enabled sleep.target suspend.target hibernate.target
+        hybrid-sleep.target suspend-then-hibernate.target;
+        for m in CanSuspend CanHibernate CanHybridSleep CanSuspendThenHibernate; do
+        echo "$m=$(busctl call org.freedesktop.login1 /org/freedesktop/login1
+        org.freedesktop.login1.Manager $m)"; done
+      register: check_sleep_disabled
+      changed_when: false
+      failed_when: >-
+        check_sleep_disabled.stdout_lines[:5] | reject('eq', 'masked') | list | length > 0 or
+        check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
+
+    - name: "host: Wi-Fi power saving is off"
+      ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
+      register: check_wifi_power_save_off
+      changed_when: false
+      failed_when: >-
+        check_wifi_power_save_off.rc != 0 or
+        check_wifi_power_save_off.stdout | trim != 'Power save: off'
+
+    - name: "host: Wi-Fi power saving is turned off again at every boot"
+      ansible.builtin.command: systemctl is-enabled homeserver-wifi-powersave-off.service
+      register: check_wifi_power_save_at_boot
+      changed_when: false
+      failed_when: check_wifi_power_save_at_boot.stdout != 'enabled'
+
+    - name: "host: network-online doesn't wait for the unplugged Ethernet port"
+      # Runs the exact commands the unit runs at boot (netplan's drop-in lists
+      # the required interfaces), with a short timeout.
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        systemctl show -P ExecStart systemd-networkd-wait-online.service
+        | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p'
+        | while read -r cmd; do echo "$cmd"; $cmd --timeout=30 || exit 1; done
+      args:
+        executable: /bin/bash
+      register: check_boot_not_waiting_on_ethernet
+      changed_when: false
+
+    - name: "host: Ethernet is set up as optional DHCP"
+      ansible.builtin.command: netplan get ethernets.{{ ethernet_interface }}
+      register: check_ethernet_optional_dhcp
+      changed_when: false
+      failed_when: >-
+        check_ethernet_optional_dhcp.rc != 0 or
+        (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
+        (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
+
+    - name: "host: the login message warns when a disk is nearly full"
+      # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
+      ansible.builtin.shell: >-
+        echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
+        echo "high=$(DISK_WARN_PERCENT=101 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')"
+      register: check_disk_usage_warning
+      changed_when: false
+      failed_when: >-
+        check_disk_usage_warning.stdout_lines | first == 'low=0' or
+        check_disk_usage_warning.stdout_lines | last != 'high=0'
+
+    - name: "host: btop is installed"
+      ansible.builtin.command: btop --version
+      register: check_btop
+      changed_when: false
+
+    - name: "host: battery conservation mode matches battery_conservation_mode, now and at boot"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        dev=$(dirname /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode);
+        echo "now=$(cat "$dev/conservation_mode")";
+        echo "boot=$(udevadm test --action=bind "$dev" 2>&1
+        | sed -n 's/.*writing "\([01]\)" to sysfs attribute "conservation_mode".*/\1/p' | tail -n1)"
+      args:
+        executable: /bin/bash
+      register: check_battery_conservation
+      changed_when: false
+      vars:
+        want: "{{ battery_conservation_mode | bool | ternary('1', '0') }}"
+      failed_when: >-
+        check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
+
+- name: "Verify: incus"
+  hosts: homeserver
+  gather_facts: false
+  tags: [incus]
+  ignore_errors: true
+  vars:
+    incus: "{{ incus_client_bin }}"
+    # Small Ubuntu system container; never a VM here (RAM is tight).
+    verify_image: images:ubuntu/24.04
+    # Port the container listens on for the reach-from-WSL check.
+    verify_port: 8000
+  tasks:
+    - name: "incus: storage pool is a btrfs loop file of 300GiB"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        incus query /1.0/storage-pools/default
+        | python3 -c 'import json,sys; p=json.load(sys.stdin);
+        print(p["driver"], p["config"].get("size"), p["config"].get("source"))';
+        stat -c '%s %b %B' /var/lib/incus/disks/default.img
+      args:
+        executable: /bin/bash
+      register: check_incus_pool_btrfs_loop
+      changed_when: false
+      failed_when: >-
+        check_incus_pool_btrfs_loop.rc != 0 or
+        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs 300GiB /var/lib/incus/disks/default.img' or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != 300 * 1024 ** 3 or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[1] | int) * (check_incus_pool_btrfs_loop.stdout_lines[1].split()[2] | int)
+          >= 300 * 1024 ** 3
+
+    - name: "incus: incusbr0 is a NAT bridge on the fixed subnet"
+      ansible.builtin.command: incus query /1.0/networks/incusbr0
+      register: check_incus_bridge
+      changed_when: false
+      failed_when: >-
+        check_incus_bridge.rc != 0 or
+        (check_incus_bridge.stdout | from_json).type != 'bridge' or
+        (check_incus_bridge.stdout | from_json).config['ipv4.address'] | default('') != incus_bridge_address or
+        (check_incus_bridge.stdout | from_json).config['ipv4.nat'] | default('') != 'true'
+
+    - name: "incus: DHCP leases stay above the fixed instance addresses"
+      ansible.builtin.assert:
+        that: >-
+          (check_incus_bridge.stdout | default('{}', true) | from_json).config['ipv4.dhcp.ranges'] | default('')
+          == incus_bridge_dhcp_ranges
+        fail_msg: "ipv4.dhcp.ranges is not {{ incus_bridge_dhcp_ranges }}"
+        quiet: true
+      register: check_incus_dhcp_range
+
+    - name: "incus: API answers on 8443 from the home network"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        curl -sk --max-time 30 https://{{ ansible_host }}:8443/1.0
+      register: check_incus_api_from_lan
+      changed_when: false
+      failed_when: >-
+        check_incus_api_from_lan.rc != 0 or
+        (check_incus_api_from_lan.stdout | from_json).metadata.api_version | default('') != '1.0'
+
+    # Allowed: from the home network, or on the Tailscale interface (#5).
+    - name: "incus: port 8443 is allowed only from the home network and Tailscale"
+      tags: [firewall]
+      vars:
+        rules_8443: >-
+          {{ check_ufw_incus_lan_only.stdout_lines | select('match', '^8443[/ ]') | list }}
+      ansible.builtin.command: ufw status verbose
+      register: check_ufw_incus_lan_only
+      changed_when: false
+      failed_when: >-
+        rules_8443 | length == 0 or
+        rules_8443
+          | reject('search', 'ALLOW IN\s+' ~ (lan_subnet | regex_escape) ~ '(\s+#.*)?$')
+          | reject('match', '^8443/tcp( \(v6\))? on tailscale0\s+ALLOW IN\s')
+          | list | length > 0
+
+    - name: "incus: WSL client trusts the {{ incus_remote }} remote"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus }} query {{ incus_remote }}:/1.0"
+      register: check_incus_remote_trusted
+      changed_when: false
+      failed_when: >-
+        check_incus_remote_trusted.rc != 0 or
+        (check_incus_remote_trusted.stdout | from_json).auth | default('') != 'trusted'
+
+    - name: "incus: WSL client reaches {{ incus_remote }} at the inventory address"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus }} remote list -f json"
+      register: check_incus_remote_address
+      changed_when: false
+      failed_when: >-
+        check_incus_remote_address.rc != 0 or
+        (check_incus_remote_address.stdout | from_json)[incus_remote].Addr | default('')
+          != 'https://' ~ ansible_host ~ ':8443'
+
+    - name: "incus: launch, use and delete a container from WSL"
+      delegate_to: localhost
+      block:
+        - name: "incus: pick a name for the temporary container"
+          ansible.builtin.set_fact:
+            verify_instance: "verify-{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+
+        - name: "incus: launch a temporary Ubuntu container from WSL"
+          ansible.builtin.command: >-
+            {{ incus }} launch {{ verify_image }} {{ incus_remote }}:{{ verify_instance }}
+          register: check_incus_launch
+          changed_when: false
+          timeout: 900
+
+        - name: "incus: the container runs a command"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} -- cat /etc/os-release
+          when: check_incus_launch is succeeded
+          register: check_incus_exec
+          changed_when: false
+          failed_when: check_incus_exec.rc != 0 or 'ID=ubuntu' not in check_incus_exec.stdout_lines
+
+        - name: "incus: the container gets an address on the bridge subnet (DHCP)"
+          ansible.builtin.command: >-
+            {{ incus }} list {{ incus_remote }}:{{ verify_instance }} -c 4 -f csv
+          when: check_incus_launch is succeeded
+          register: check_incus_dhcp
+          changed_when: false
+          vars:
+            # The bridge is a /24, so its first three octets identify it.
+            bridge_prefix: "{{ incus_bridge_subnet | regex_replace('\\.0/24$', '.') }}"
+          until: check_incus_dhcp.stdout is match(bridge_prefix | regex_escape)
+          retries: 30
+          delay: 2
+          failed_when: >-
+            check_incus_dhcp.rc != 0 or
+            check_incus_dhcp.stdout is not match(bridge_prefix | regex_escape)
+
+        # Through the Tailscale subnet route (#7): WSL → Windows Tailscale →
+        # homeserver → incusbr0. A listener in the container proves TCP both ways.
+        - name: "incus: start a TCP listener in the container"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            systemd-run --unit=verify-listener python3 -m http.server {{ verify_port }}
+          when: check_incus_dhcp is succeeded
+          register: check_incus_listener
+          changed_when: false
+
+        - name: "incus: WSL reaches the container at its own address (Tailscale subnet route)"
+          vars:
+            instance_ip: "{{ check_incus_dhcp.stdout.split()[0] }}"
+          ansible.builtin.command: >-
+            curl -s -o /dev/null -w '%{http_code}' --max-time 10
+            http://{{ instance_ip }}:{{ verify_port }}/
+          when: check_incus_listener is succeeded
+          register: check_incus_reach_from_wsl
+          changed_when: false
+          until: check_incus_reach_from_wsl.stdout == '200'
+          retries: 6
+          delay: 5
+          failed_when: check_incus_reach_from_wsl.stdout != '200'
+
+        - name: "incus: the container resolves names and reaches the internet (DNS, NAT)"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            bash -c 'getent hosts archive.ubuntu.com && timeout 15 bash -c "</dev/tcp/archive.ubuntu.com/80"'
+          when: check_incus_launch is succeeded
+          register: check_incus_egress
+          changed_when: false
+          until: check_incus_egress.rc == 0
+          retries: 5
+          delay: 3
+      always:
+        - name: "incus: delete the temporary container"
+          ansible.builtin.command: >-
+            {{ incus }} delete --force {{ incus_remote }}:{{ verify_instance }}
+          register: check_incus_delete
+          changed_when: false
+          when: verify_instance is defined
+
+- name: "Verify: garage"
+  hosts: homeserver
+  gather_facts: false
+  tags: [garage]
+  ignore_errors: true
+  vars:
+    incus: "{{ incus_client_bin }}"
+    aws: "{{ garage_aws_cli }} --profile {{ garage_aws_profile }}"
+    instance: "{{ garage_instance_info.stdout | default('{}', true) | from_json }}"
+    scratch: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/homeserver-verify"
+    pgbackrest_key: "{{ garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first }}"
+  tasks:
+    - name: "garage: read the {{ garage_instance }} container from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} query {{ incus_remote }}:/1.0/instances/{{ garage_instance }}?recursion=1
+      register: garage_instance_info
+      changed_when: false
+      failed_when: false
+
+    - name: "garage: container runs with a memory limit, autostart and the fixed address {{ garage_ipv4 }}"
+      ansible.builtin.assert:
+        that:
+          - garage_instance_info.rc == 0
+          - instance.type == 'container'
+          - instance.status == 'Running'
+          - instance.config['limits.memory'] | default('') | length > 0
+          - instance.config['boot.autostart'] | default('') == 'true'
+          - instance.expanded_devices.eth0['ipv4.address'] | default('') == garage_ipv4
+          - >-
+            instance.state.network.eth0.addresses | default([])
+            | selectattr('family', 'equalto', 'inet')
+            | map(attribute='address') | list == [garage_ipv4]
+        fail_msg: >-
+          {{ garage_instance }}: rc={{ garage_instance_info.rc }},
+          status={{ instance.status | default('missing') }},
+          config={{ instance.config | default({}) | dict2items
+                    | selectattr('key', 'in', ['limits.memory', 'boot.autostart']) | items2dict }}
+        quiet: true
+      register: check_garage_container
+
+    - name: "garage: data lives on a custom storage volume (survives a rebuild)"
+      vars:
+        data_disks: >-
+          {{ instance.expanded_devices | default({}) | dict2items | map(attribute='value')
+             | selectattr('type', 'equalto', 'disk')
+             | selectattr('path', 'equalto', '/var/lib/garage')
+             | selectattr('source', 'defined') | list }}
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} --
+        sh -c 'findmnt -n -o TARGET --target /var/lib/garage/meta;
+        findmnt -n -o TARGET --target /var/lib/garage/data;
+        grep -E "^(metadata|data)_dir" /etc/garage.toml'
+      register: check_garage_data_on_volume
+      changed_when: false
+      failed_when: >-
+        check_garage_data_on_volume.rc != 0 or
+        data_disks | length != 1 or
+        check_garage_data_on_volume.stdout_lines[:2] != ['/var/lib/garage', '/var/lib/garage'] or
+        check_garage_data_on_volume.stdout_lines[2:] | reject('search', '"/var/lib/garage/') | list | length > 0
+
+    - name: "garage: the service is enabled and running {{ garage_version | default('') }}"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} --
+        sh -c 'systemctl is-enabled garage; systemctl is-active garage'
+      register: check_garage_service
+      changed_when: false
+      failed_when: check_garage_service.stdout_lines != ['enabled', 'active']
+
+    - name: "garage: the {{ garage_aws_profile }} AWS profile sees the declared buckets"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ aws }} s3api list-buckets --query 'Buckets[].Name' --output json
+      register: check_garage_buckets
+      changed_when: false
+      failed_when: >-
+        check_garage_buckets.rc != 0 or
+        garage_buckets | difference(check_garage_buckets.stdout | from_json) | length > 0
+
+    - name: "garage: aws s3 cp round trip from WSL (upload, download, compare, delete)"
+      delegate_to: localhost
+      block:
+        - name: "garage: make a random file"
+          ansible.builtin.shell: >-
+            mkdir -p {{ scratch }} &&
+            head -c 3145728 /dev/urandom > {{ scratch }}/garage-up &&
+            sha256sum < {{ scratch }}/garage-up
+          register: garage_up
+          changed_when: false
+
+        - name: "garage: upload, download and delete it with aws s3"
+          vars:
+            object: "s3://general/verify/{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+          ansible.builtin.shell: >-
+            set -e;
+            {{ aws }} s3 cp --no-progress {{ scratch }}/garage-up {{ object }};
+            {{ aws }} s3 cp --no-progress {{ object }} {{ scratch }}/garage-down;
+            sha256sum < {{ scratch }}/garage-down;
+            {{ aws }} s3 rm {{ object }};
+            if {{ aws }} s3api head-object --bucket general --key {{ object | regex_replace('^s3://general/', '') }} 2>/dev/null;
+            then echo still-there; else echo deleted; fi
+          register: check_garage_s3_round_trip
+          changed_when: false
+          failed_when: >-
+            check_garage_s3_round_trip.rc != 0 or
+            garage_up.stdout not in check_garage_s3_round_trip.stdout_lines or
+            check_garage_s3_round_trip.stdout_lines[-1] != 'deleted'
+      always:
+        - name: "garage: remove the local test files"
+          ansible.builtin.file:
+            path: "{{ scratch }}/{{ item }}"
+            state: absent
+          loop: [garage-up, garage-down]
+          changed_when: false
+
+    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        echo marker | aws s3 cp - s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-write-ok;
+        aws s3 rm s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-delete-ok;
+        aws s3 ls s3://general/ >/dev/null 2>&1 || echo general-refused
+      environment:
+        PATH: "{{ garage_aws_cli | dirname }}:{{ lookup('ansible.builtin.env', 'PATH') }}"
+        AWS_CONFIG_FILE: /dev/null
+        AWS_SHARED_CREDENTIALS_FILE: /dev/null
+        AWS_ENDPOINT_URL: "{{ garage_s3_endpoint }}"
+        AWS_DEFAULT_REGION: "{{ garage_s3_region }}"
+        AWS_ACCESS_KEY_ID: "{{ pgbackrest_key.id }}"
+        AWS_SECRET_ACCESS_KEY: "{{ pgbackrest_key.secret }}"
+      register: check_garage_pgbackrest_key
+      changed_when: false
+      no_log: true
+      failed_when: >-
+        check_garage_pgbackrest_key.stdout_lines
+        != ['pgbackrest-write-ok', 'pgbackrest-delete-ok', 'general-refused']
+
+    - name: "garage: S3 answers from the Incus network (the host on incusbr0)"
+      ansible.builtin.command: >-
+        curl -s -o /dev/null -w '%{http_code}' --max-time 10 {{ garage_s3_endpoint }}/
+      register: check_garage_s3_from_incus_network
+      changed_when: false
+      failed_when: check_garage_s3_from_incus_network.stdout not in ['200', '403']
+
+    # S3 is reached at the container's own address (bridge, or the Tailscale
+    # subnet route); nothing Garage-related is opened on the host itself.
+    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"
+      ansible.builtin.shell: >-
+        ufw status | grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' || true;
+        ss -Hltn 'sport = :{{ garage_s3_port }}'
+      register: check_garage_not_on_host
+      changed_when: false
+      failed_when: check_garage_not_on_host.stdout | trim | length > 0
+
+    - name: "garage: the admin API and RPC ports are closed to WSL"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        for p in 3901 3903; do
+        timeout 10 bash -c "</dev/tcp/{{ garage_ipv4 }}/$p" 2>/dev/null && echo "open $p"; done; true
+      args:
+        executable: /bin/bash
+      register: check_garage_admin_closed
+      changed_when: false
+      failed_when: check_garage_admin_closed.stdout | trim | length > 0
+
+- name: "Verify: database"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [database]
+  vars:
+    db: "{{ incus_remote }}:{{ db_instance }}"
+    db_info: "{{ db_instance_query.stdout | default('{}', true) | from_json }}"
+    db_data_disks: >-
+      {{ db_info.expanded_devices | default({}) | dict2items | map(attribute='value')
+         | selectattr('type', 'equalto', 'disk')
+         | selectattr('source', 'defined') | selectattr('source', 'equalto', db_data_volume)
+         | list }}
+  tasks:
+    - name: "database: read the {{ db_instance }} instance from WSL"
+      delegate_to: localhost
+      ansible.builtin.command: "{{ incus_client_bin }} query {{ incus_remote }}:/1.0/instances/{{ db_instance }}"
+      register: db_instance_query
+      changed_when: false
+      failed_when: false
+
+    - name: "database: {{ db_instance }} is a running system container that starts on boot, with a memory limit"
+      ansible.builtin.assert:
+        that:
+          - db_instance_query.rc == 0
+          - db_info.type == 'container'
+          - db_info.status == 'Running'
+          - db_info.expanded_config['boot.autostart'] | default('') == 'true'
+          - db_info.expanded_config['limits.memory'] | default('') == db_memory_limit
+        fail_msg: >-
+          {{ db_instance }}: rc={{ db_instance_query.rc }} type={{ db_info.type | default('none') }}
+          status={{ db_info.status | default('none') }}
+          autostart={{ db_info.expanded_config['boot.autostart'] | default('unset') }}
+          memory={{ db_info.expanded_config['limits.memory'] | default('unset') }}
+        quiet: true
+      register: check_db_container
+
+    - name: "database: {{ db_instance }} has the fixed address {{ db_address }}"
+      ansible.builtin.assert:
+        that: db_info.expanded_devices.eth0['ipv4.address'] | default('') == db_address
+        fail_msg: "eth0 ipv4.address is {{ db_info.expanded_devices.eth0['ipv4.address'] | default('unset') }}"
+        quiet: true
+      register: check_db_fixed_address
+
+    - name: "database: Postgres data is on the custom volume {{ db_data_volume }}"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} -- sh -c
+        'findmnt -no TARGET -T "$(runuser -u postgres -- psql -XAtc "show data_directory")"'
+      register: check_db_data_on_volume
+      changed_when: false
+      failed_when: >-
+        check_db_data_on_volume.rc != 0 or
+        db_data_disks | length != 1 or
+        check_db_data_on_volume.stdout != db_data_disks[0].path
+
+    # Through the Tailscale subnet route, as a client app would connect.
+    - name: "database: WSL connects with psql to each declared database as its owner and writes to it"
+      delegate_to: localhost
+      vars:
+        owner_password: "{{ (db_roles | selectattr('name', 'equalto', item.owner) | first).password }}"
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname={{ item.name }} user={{ item.owner }} connect_timeout=15"
+          - -XAt
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - >-
+            create temp table verify_marker (v text);
+            insert into verify_marker values ('ok');
+            select current_user, current_database(), (select v from verify_marker), inet_client_addr()
+      environment:
+        PGPASSWORD: "{{ owner_password }}"
+      loop: "{{ db_databases }}"
+      loop_control:
+        label: "{{ item.owner }}@{{ item.name }}"
+      register: check_db_psql_from_wsl
+      changed_when: false
+      failed_when: >-
+        check_db_psql_from_wsl.rc != 0 or
+        check_db_psql_from_wsl.stdout_lines | last | default('') is not
+          match((item.owner ~ '|' ~ item.name ~ '|ok|') | regex_escape)
+
+    - name: "database: every declared role can log in"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname=postgres user={{ item }} connect_timeout=15"
+          - -XAtc
+          - select current_user
+      environment:
+        PGPASSWORD: "{{ (db_roles | selectattr('name', 'equalto', item) | first).password }}"
+      # Names only, so a failure never prints a password.
+      loop: "{{ db_roles | map(attribute='name') | list }}"
+      register: check_db_roles_log_in
+      changed_when: false
+      failed_when: check_db_roles_log_in.rc != 0 or check_db_roles_log_in.stdout != item
+
+    - name: "database: a wrong password is refused"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ db_client_bin }}"
+          - "host={{ db_address }} port={{ db_port }} dbname=postgres user={{ db_roles[0].name }} connect_timeout=15"
+          - -XAtc
+          - select 1
+      environment:
+        PGPASSWORD: not-the-password
+      register: check_db_wrong_password_refused
+      changed_when: false
+      failed_when: >-
+        check_db_wrong_password_refused.rc == 0 or
+        'password authentication failed' not in check_db_wrong_password_refused.stderr
+
+    # Postgres's own view of pg_hba.conf: every TCP rule is scram-sha-256 from
+    # an allowed network (no trust/md5, no 0.0.0.0/0).
+    - name: "database: TCP logins need scram-sha-256 and come only from {{ db_hba_networks | join(', ') }}"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ incus_client_bin }}"
+          - exec
+          - "{{ db }}"
+          - --
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -XAtF
+          - " "
+          - -c
+          # Each TCP rule as network/prefix and its method.
+          - >-
+            select (select text(set_masklen(address::inet, n)) from generate_series(0, 128) n
+                    where n <= case family(address::inet) when 4 then 32 else 128 end
+                      and netmask(set_masklen(address::inet, n)) = netmask::inet),
+                   auth_method
+            from pg_hba_file_rules where type <> 'local'
+      vars:
+        allowed: "{{ db_hba_networks + ['127.0.0.1/32', '::1/128'] }}"
+      register: check_db_hba_scram_from_allowed_networks
+      changed_when: false
+      failed_when: >-
+        check_db_hba_scram_from_allowed_networks.rc != 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | length == 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | map('split') | map('first')
+          | reject('in', allowed) | list | length > 0 or
+        check_db_hba_scram_from_allowed_networks.stdout_lines | map('split')
+          | map(attribute=1) | reject('equalto', 'scram-sha-256') | list | length > 0
+
+- name: "Verify: pgbackrest"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [database, pgbackrest]
+  vars:
+    incus: "{{ incus_client_bin }}"
+    db: "{{ incus_remote }}:{{ db_instance }}"
+    aws: "{{ garage_aws_cli }} --profile {{ garage_aws_profile }}"
+    # Run a shell snippet in db as postgres.
+    as_postgres: "{{ incus }} exec {{ db }} -- runuser -u postgres -- bash -euo pipefail -c"
+    pgbr: pgbackrest --stanza={{ pgbackrest_stanza }} --log-level-console=warn
+    # The scratch cluster for the restore: its own directory, port and socket
+    # (no TCP), so it can't be confused with the live cluster.
+    scratch_dir: "{{ db_data_path | default('/var/lib/postgresql') }}/verify-restore"
+    scratch_port: 5499
+  tasks:
+    - name: "pgbackrest: WAL archiving is on and pgBackRest's check passes"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ incus }}"
+          - exec
+          - "{{ db }}"
+          - --
+          - runuser
+          - -u
+          - postgres
+          - --
+          - bash
+          - -euo
+          - pipefail
+          - -c
+          - >-
+            psql -XAtc 'show archive_mode';
+            {{ pgbr }} check && echo check-ok
+      register: check_pgbackrest_archiving_healthy
+      changed_when: false
+      failed_when: >-
+        check_pgbackrest_archiving_healthy.rc != 0 or
+        check_pgbackrest_archiving_healthy.stdout_lines != ['on', 'check-ok']
+
+    - name: "pgbackrest: the nightly backup timer is enabled and active"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ db }} --
+        sh -c 'systemctl is-enabled {{ pgbackrest_timer }}; systemctl is-active {{ pgbackrest_timer }}'
+      register: check_pgbackrest_timer_active
+      changed_when: false
+      failed_when: check_pgbackrest_timer_active.stdout_lines != ['enabled', 'active']
+
+    - name: "pgbackrest: the repository keeps a retention policy"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ incus }}", exec, "{{ db }}", --, runuser, -u, postgres, --,
+               pgbackrest, "--stanza={{ pgbackrest_stanza }}", help, backup, repo-retention-full]
+      register: check_pgbackrest_retention
+      changed_when: false
+      failed_when: >-
+        check_pgbackrest_retention.rc != 0 or
+        ('current: ' ~ pgbackrest_retention_full) not in check_pgbackrest_retention.stdout
+
+    # Marker rows on the live cluster, a backup, then a point-in-time restore
+    # into a scratch cluster in db (its own data directory and port) that must
+    # see the rows written before the target time and not the one after it.
+    - name: "pgbackrest: backup, point-in-time restore into a scratch cluster, clean up"
+      delegate_to: localhost
+      block:
+        - name: "pgbackrest: pick a marker token"
+          ansible.builtin.set_fact:
+            pgbr_token: "verify-{{ lookup('ansible.builtin.pipe', 'date +%s%N') }}"
+
+        - name: "pgbackrest: write a marker row and take a backup"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - >-
+                psql -XAtq -v ON_ERROR_STOP=1 -c
+                "create table if not exists verify_pgbackrest
+                 (token text, phase text, at timestamptz default clock_timestamp());
+                 insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'before-backup')";
+                {{ pgbr }} --type=incr backup >/dev/null;
+                {{ pgbr }} --output=json info | python3 -c
+                'import json,sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'
+          register: pgbr_backup
+          changed_when: false
+
+        - name: "pgbackrest: the backup is in the Garage bucket (aws s3 from WSL)"
+          ansible.builtin.command: >-
+            {{ aws }} s3 ls
+            s3://{{ pgbackrest_bucket }}{{ pgbackrest_repo_path }}/backup/{{ pgbackrest_stanza }}/{{ pgbr_backup.stdout | trim }}/
+          register: check_pgbackrest_backup_in_garage
+          changed_when: false
+          failed_when: >-
+            pgbr_backup.rc != 0 or
+            check_pgbackrest_backup_in_garage.rc != 0 or
+            'backup.manifest' not in check_pgbackrest_backup_in_garage.stdout
+
+        # The target time falls between two committed rows; check then forces
+        # a WAL switch and waits until the segment is archived.
+        - name: "pgbackrest: write a row, note the target time, write another, archive the WAL"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - >-
+                psql -XAtq -v ON_ERROR_STOP=1 -c
+                "insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'before-target')";
+                sleep 1; psql -XAtc "select to_char(clock_timestamp(), 'YYYY-MM-DD HH24:MI:SS.USOF')";
+                sleep 1; psql -XAtq -v ON_ERROR_STOP=1 -c
+                "insert into verify_pgbackrest (token, phase) values ('{{ pgbr_token }}', 'after-target')";
+                {{ pgbr }} check >/dev/null
+          register: pgbr_target
+          changed_when: false
+
+        - name: "pgbackrest: restore to the target time into {{ scratch_dir }}, start it on port {{ scratch_port }}, read the markers"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -euo
+              - pipefail
+              - -c
+              - |
+                d={{ scratch_dir }}
+                bin=/usr/lib/postgresql/$(ls /usr/lib/postgresql | sort -n | tail -1)/bin
+                rm -rf "$d"; mkdir -m 0700 "$d"
+                {{ pgbr }} --pg1-path="$d" --set={{ pgbr_backup.stdout | trim }} \
+                  --type=time --target='{{ pgbr_target.stdout | trim }}' \
+                  --target-action=promote --archive-mode=off restore >/dev/null
+                # Debian keeps the config outside the data directory: give the
+                # scratch cluster a tiny one of its own.
+                cat > "$d/postgresql.conf" <<EOF
+                port = {{ scratch_port }}
+                listen_addresses = ''
+                unix_socket_directories = '$d'
+                shared_buffers = 16MB
+                max_connections = 5
+                # Not a standby: no read-only connections during recovery, so
+                # the primary's larger max_connections etc. aren't required.
+                hot_standby = off
+                EOF
+                echo 'local all all peer' > "$d/pg_hba.conf"
+                : > "$d/pg_ident.conf"
+                "$bin/pg_ctl" -D "$d" -l "$d/verify.log" -w -t 600 start >/dev/null
+                for i in $(seq 120); do
+                  [ "$(psql -XAt -h "$d" -p {{ scratch_port }} -d postgres -c 'select pg_is_in_recovery()' 2>/dev/null)" = f ] && break
+                  sleep 2
+                done
+                psql -XAt -h "$d" -p {{ scratch_port }} -d postgres -c \
+                  "select phase from verify_pgbackrest where token = '{{ pgbr_token }}' order by at"
+          register: check_pgbackrest_point_in_time_restore
+          changed_when: false
+          failed_when: >-
+            pgbr_target.rc != 0 or
+            check_pgbackrest_point_in_time_restore.rc != 0 or
+            check_pgbackrest_point_in_time_restore.stdout_lines != ['before-backup', 'before-target']
+      always:
+        - name: "pgbackrest: stop and remove the scratch cluster, drop the live marker rows"
+          ansible.builtin.command:
+            argv:
+              - "{{ incus }}"
+              - exec
+              - "{{ db }}"
+              - --
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -uo
+              - pipefail
+              - -c
+              - |
+                d={{ scratch_dir }}
+                bin=/usr/lib/postgresql/$(ls /usr/lib/postgresql | sort -n | tail -1)/bin
+                [ -f "$d/postmaster.pid" ] && "$bin/pg_ctl" -D "$d" -m immediate -w stop
+                rm -rf "$d"
+                psql -XAtq -c "drop table if exists verify_pgbackrest"
+                true
+          changed_when: false
+
+    - name: "pgbackrest: the scratch cluster is gone (no directory, nothing on port {{ scratch_port }})"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ db }} -- sh -c
+        'test ! -e {{ scratch_dir }} && echo no-dir;
+        ss -Hlx | grep -q "s.PGSQL.{{ scratch_port }}" || echo no-socket;
+        pgrep -f "postgres -D {{ scratch_dir | regex_replace('(.)$', '[\\1]') }}" >/dev/null || echo no-process'
+      register: check_pgbackrest_scratch_cleaned_up
+      changed_when: false
+      failed_when: check_pgbackrest_scratch_cleaned_up.stdout_lines != ['no-dir', 'no-socket', 'no-process']
+
+# Keep this play last. Tagged always, so it also runs (and fails on any failed
+# check) with --tags.
+- name: "Verify: summary"
+  hosts: homeserver
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: "summary: every check passed"
+      vars:
+        check_names: "{{ query('ansible.builtin.varnames', '^check_') }}"
+        failed_checks: >-
+          {{ check_names
+             | zip(query('ansible.builtin.vars', *check_names))
+             | selectattr('1.failed', 'defined') | selectattr('1.failed')
+             | map('first') | map('regex_replace', '^check_', '') | list }}
+      ansible.builtin.assert:
+        that: failed_checks | length == 0
+        fail_msg: "Failed checks: {{ failed_checks | join(', ') }}"
+        success_msg: "All checks passed"

@@ -1,0 +1,37 @@
+# The auth key is single-use: only log in when the node isn't logged in yet.
+# Once joined, the node stays logged in across reboots and re-runs.
+- name: Read Tailscale status
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status_raw
+  changed_when: false
+  # rc is non-zero while logged out; the JSON still says why.
+  failed_when: tailscale_status_raw.stdout | length == 0
+
+- name: Parse Tailscale status
+  ansible.builtin.set_fact:
+    tailscale_status: "{{ tailscale_status_raw.stdout | from_json }}"
+
+- name: Join the tailnet with the Vault auth key
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - up
+      - --auth-key={{ vault_tailscale_authkey }}
+      - --hostname={{ tailscale_hostname }}
+      # Keep the server's own DNS settings; it doesn't need MagicDNS.
+      - --accept-dns=false
+      # tailscale up refuses to run unless it names every non-default
+      # setting, and routes.yml sets this one.
+      - --advertise-routes={{ tailscale_advertise_routes | join(',') }}
+      - --timeout=120s
+  no_log: true
+  when: tailscale_status.BackendState != 'Running'
+  changed_when: true
+
+- name: Keep the node name {{ tailscale_hostname }}
+  ansible.builtin.command:
+    argv: [tailscale, set, "--hostname={{ tailscale_hostname }}"]
+  when:
+    - tailscale_status.BackendState == 'Running'
+    - tailscale_status.Self.HostName != tailscale_hostname
+  changed_when: true

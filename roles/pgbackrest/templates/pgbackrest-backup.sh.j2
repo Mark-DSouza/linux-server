@@ -1,0 +1,12 @@
+#!/bin/sh
+# {{ ansible_managed | default('Managed by Ansible') }} (roles/pgbackrest)
+# Nightly backup: full on {{ pgbackrest_full_day }}, differential otherwise.
+# pgBackRest takes a full backup instead if there is none yet, and expires
+# old backups and WAL by the repository's retention settings afterwards.
+set -eu
+if [ "$(LC_ALL=C date +%a)" = {{ pgbackrest_full_day }} ]; then
+  type=full
+else
+  type=diff
+fi
+exec pgbackrest --stanza={{ pgbackrest_stanza }} --type="$type" backup

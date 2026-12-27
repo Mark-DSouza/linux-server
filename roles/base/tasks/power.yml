@@ -1,0 +1,52 @@
+# A laptop that behaves like a server: closing the lid does nothing, and it
+# never sleeps, suspends or hibernates.
+- name: Create the logind and sleep drop-in directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/etc/systemd/logind.conf.d, /etc/systemd/sleep.conf.d]
+
+- name: Ignore the lid switch
+  ansible.builtin.copy:
+    dest: /etc/systemd/logind.conf.d/50-homeserver-lid.conf
+    content: |
+      # Managed by Ansible (base role).
+      [Login]
+      HandleLidSwitch=ignore
+      HandleLidSwitchExternalPower=ignore
+      HandleLidSwitchDocked=ignore
+      HandleSuspendKey=ignore
+      HandleHibernateKey=ignore
+    owner: root
+    group: root
+    mode: "0644"
+  # Reload, not restart: logind re-reads its config and sessions stay up.
+  notify: Reload logind
+
+- name: Disallow sleep, suspend and hibernate
+  ansible.builtin.copy:
+    dest: /etc/systemd/sleep.conf.d/50-homeserver-nosleep.conf
+    content: |
+      # Managed by Ansible (base role).
+      [Sleep]
+      AllowSuspend=no
+      AllowHibernation=no
+      AllowHybridSleep=no
+      AllowSuspendThenHibernate=no
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Mask the sleep targets
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop:
+    - sleep.target
+    - suspend.target
+    - hibernate.target
+    - hybrid-sleep.target
+    - suspend-then-hibernate.target

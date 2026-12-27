@@ -1,0 +1,35 @@
+- name: SSH access
+  ansible.builtin.import_tasks: ssh.yml
+  tags: [ssh]
+
+- name: Firewall
+  ansible.builtin.import_tasks: firewall.yml
+  tags: [firewall]
+
+- name: Automatic updates
+  ansible.builtin.import_tasks: updates.yml
+  tags: [updates]
+
+- name: Swap
+  ansible.builtin.import_tasks: swap.yml
+  tags: [swap]
+
+- name: Lid and sleep
+  ansible.builtin.import_tasks: power.yml
+  tags: [power]
+
+- name: Wi-Fi power saving
+  ansible.builtin.import_tasks: wifi.yml
+  tags: [wifi]
+
+- name: Network
+  ansible.builtin.import_tasks: network.yml
+  tags: [network]
+
+- name: Login message and tools
+  ansible.builtin.import_tasks: login.yml
+  tags: [login]
+
+- name: Battery
+  ansible.builtin.import_tasks: battery.yml
+  tags: [battery]

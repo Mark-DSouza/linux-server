@@ -1,0 +1,120 @@
+# Plain (non-secret) settings. Secrets live in vault.yml (Ansible Vault).
+
+# Public key from the WSL control node, installed for root and mark.
+ssh_public_key: "{{ lookup('ansible.builtin.file', '~/.ssh/id_ed25519.pub') }}"
+
+# The human admin account created by the installer.
+admin_user: mark
+
+# Home network allowed to reach SSH (Tailscale is added by the tailscale role).
+lan_subnet: 192.168.0.0/24
+
+# Tailscale (roles/tailscale). The auth key is vault_tailscale_authkey in vault.yml.
+tailscale_hostname: homeserver
+tailscale_interface: tailscale0
+# TCP ports allowed in from the tailnet: SSH and the Incus API/UI.
+tailscale_ufw_ports: ["22", "8443"]
+# Subnets advertised to the tailnet: the Incus bridge, so instances are
+# reachable from WSL at their own addresses. Approve once in the admin console.
+tailscale_advertise_routes: ["{{ incus_bridge_subnet }}"]
+# Tailscale CLI on the control node, used by verify to see the tailnet from
+# WSL. WSL routes through the Windows client, so this is tailscale.exe.
+tailscale_local_cli: "/mnt/c/Program Files/Tailscale/tailscale.exe"
+
+# Network interfaces (Wi-Fi in use now; Ethernet for when a cable is bought).
+wifi_interface: wlp2s0
+ethernet_interface: enp1s0
+
+# ideapad battery conservation mode (charge limit ~60%). On since the battery
+# was replaced (2026-12-26).
+battery_conservation_mode: true
+
+# Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
+# Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
+# and the k3s defaults (10.42.0.0/16, 10.43.0.0/16).
+incus_bridge_address: 10.77.0.1/24
+incus_bridge_subnet: 10.77.0.0/24
+# DHCP hands out .100-.254 only, so fixed instance addresses below .100 can't
+# clash with a lease. Fixed so far: garage .10 (garage_ipv4), db .20
+# (db_address).
+incus_bridge_dhcp_ranges: 10.77.0.100-10.77.0.254
+
+# The incus client in WSL (user-level, no sudo). Its config, including the
+# trusted client certificate, stays in ~/.config/incus, outside the repo.
+incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
+incus_remote: homeserver
+
+# Garage S3 (roles/garage), in the `garage` system container on incusbr0.
+# The fixed address (below the DHCP range) keeps the S3 endpoint stable.
+garage_instance: garage
+garage_ipv4: 10.77.0.10
+garage_s3_port: 3900
+garage_s3_region: garage
+garage_s3_endpoint: "http://{{ garage_ipv4 }}:{{ garage_s3_port }}"
+# Buckets to create. Removing one here doesn't delete it in Garage.
+garage_buckets: [general, pgbackrest]
+# Access keys, imported with fixed IDs and secrets from vault.yml. Each lists
+# its buckets and permissions (read, write, owner); others are revoked.
+garage_keys:
+  - name: wsl
+    id: "{{ vault_garage_wsl_key_id }}"
+    secret: "{{ vault_garage_wsl_secret_key }}"
+    buckets:
+      general: { read: true, write: true, owner: true }
+      pgbackrest: { read: true, write: false, owner: false }
+  - name: pgbackrest
+    id: "{{ vault_garage_pgbackrest_key_id }}"
+    secret: "{{ vault_garage_pgbackrest_secret_key }}"
+    buckets:
+      pgbackrest: { read: true, write: true, owner: true }
+# AWS CLI profile in WSL (~/.aws/config and ~/.aws/credentials, outside the
+# repo), using the `wsl` key.
+garage_aws_profile: homeserver
+garage_aws_profile_key: wsl
+# AWS CLI v2 in WSL, installed as the user (no sudo).
+garage_aws_cli: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/aws"
+
+# PostgreSQL in the db system container (roles/database). The fixed address
+# is on incusbr0, so WSL reaches it through the Tailscale subnet route.
+db_instance: db
+db_address: 10.77.0.20
+db_memory_limit: 512MiB
+db_port: 5432
+# Custom Incus storage volume holding the data, so the container can be
+# rebuilt without losing it.
+db_data_volume: db-data
+# Networks allowed to log in over TCP (scram-sha-256). WSL's connections come
+# through the Tailscale subnet router, which SNATs them to the host's incusbr0
+# address (10.77.0.1), so the bridge subnet covers them.
+db_hba_networks:
+  - "{{ incus_bridge_subnet }}"
+
+# Databases and roles, created by `ansible-playbook site.yml --tags database`.
+# Each role's password is a vault_db_password_<role> in vault.yml. Removing an
+# entry here does not drop anything.
+db_roles:
+  - name: app
+    password: "{{ vault_db_password_app }}"
+db_databases:
+  - name: app
+    owner: app
+
+# psql in WSL (user-level, no sudo), installed by the database role.
+db_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/psql"
+
+# pgBackRest backups of the db cluster (roles/pgbackrest), into the Garage
+# pgbackrest bucket (garage_s3_endpoint, the `pgbackrest` key in garage_keys).
+pgbackrest_stanza: main
+pgbackrest_bucket: pgbackrest
+# Prefix inside the bucket: the repository is s3://pgbackrest/db/.
+pgbackrest_repo_path: /db
+# Nightly at pgbackrest_backup_time: a full backup on pgbackrest_full_day,
+# a differential on the other days. The disk is shared with everything else,
+# so keep retention modest: 2 fulls (about two weeks of point-in-time restore)
+# and the 6 diffs of the latest week; WAL older than the oldest full kept is
+# expired with it.
+pgbackrest_backup_time: "02:30"
+pgbackrest_full_day: Sun
+pgbackrest_retention_full: 2
+pgbackrest_retention_diff: 6
+pgbackrest_timer: pgbackrest-backup.timer

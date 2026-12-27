@@ -1,0 +1,5 @@
+# {{ ansible_managed | default('Managed by Ansible') }} (roles/pgbackrest)
+# Continuous WAL archiving to the pgBackRest repository in Garage.
+{% for key, value in pgbackrest_pg_settings.items() %}
+{{ key }} = {{ value }}
+{% endfor %}

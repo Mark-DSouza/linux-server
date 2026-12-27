@@ -1,0 +1,22 @@
+# The installer's netplan file holds the Wi-Fi credentials: it is backed up
+# once and never rewritten. Ethernet settings go in a separate small file that
+# netplan merges on top. "optional" stops boot waiting for an unplugged cable;
+# DHCP means plugging one in later just works.
+- name: Back up the installer's netplan file (once)
+  ansible.builtin.copy:
+    src: /etc/netplan/00-installer-config.yaml
+    dest: /root/netplan-backup/00-installer-config.yaml
+    remote_src: true
+    force: false
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Set up Ethernet as optional DHCP
+  ansible.builtin.template:
+    src: netplan-ethernet.yaml.j2
+    dest: "{{ base_netplan_ethernet }}"
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Apply netplan

@@ -1,0 +1,31 @@
+# {{ ansible_managed | default('Managed by Ansible') }} (roles/pgbackrest)
+# Repository: s3://{{ pgbackrest_bucket }}{{ pgbackrest_repo_path }}/ in Garage.
+
+[global]
+repo1-type=s3
+repo1-s3-endpoint={{ pgbackrest_s3_scheme }}://{{ pgbackrest_s3_host }}
+repo1-storage-port={{ pgbackrest_s3_port }}
+repo1-s3-region={{ garage_s3_region }}
+repo1-s3-bucket={{ pgbackrest_bucket }}
+repo1-s3-uri-style=path
+repo1-s3-key={{ pgbackrest_s3_key.id }}
+repo1-s3-key-secret={{ pgbackrest_s3_key.secret }}
+repo1-path={{ pgbackrest_repo_path }}
+repo1-retention-full-type=count
+repo1-retention-full={{ pgbackrest_retention_full }}
+repo1-retention-diff={{ pgbackrest_retention_diff }}
+
+# Small box: one process, zstd, and an immediate checkpoint so a backup
+# doesn't wait for the next one.
+process-max=1
+compress-type=zst
+start-fast=y
+archive-push-queue-max={{ pgbackrest_archive_push_queue_max }}
+
+log-level-console=info
+log-level-file=detail
+
+[{{ pgbackrest_stanza }}]
+pg1-path={{ pgbackrest_pg_data }}
+pg1-port={{ db_port }}
+pg1-socket-path=/var/run/postgresql

@@ -29,7 +29,7 @@
 ## Services
 | AWS | homeserver |
 |---|---|
-| EC2 | **Incus**: system containers by default, VMs only when needed (1–2 max). `incus` CLI remote from WSL + web UI at `https://homeserver:8443`. |
+| EC2 | **Incus**: system containers by default, VMs only when needed (1–2 max). `incus` CLI remote from WSL. No web UI: Ubuntu 26.04 doesn't package it, and the user chose not to add the Zabbly repo (2026-12-26). |
 | S3  | **Garage** in its own Incus container; S3-compatible (AWS CLI and SDKs). |
 | RDS | **PostgreSQL** (Ubuntu package) in container `db` (~512 MB limit). Nightly **pgBackRest** backups + WAL archiving to Garage (point-in-time restore). Databases and users declared in Ansible. |
 
@@ -37,7 +37,7 @@ Later, each a separate decision: LocalStack, queues, functions, k3s, off-site ba
 
 ## Config as code
 - Ansible playbook in this repo, run from WSL.
-- Secrets in Ansible Vault; the master password lives in `.vault_pass` (git-ignored).
+- Secrets in Ansible Vault; the master password lives outside the repo at `~/.config/homeserver/vault_pass` (shared by every checkout).
 - Packages from Ubuntu repos wherever possible; Garage from its official release binary.
 
 ## Order of work

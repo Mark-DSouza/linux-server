@@ -1,0 +1,9 @@
+# Runs on homeserver: the db container and its data volume. PostgreSQL inside
+# the container is configured by postgres.yml, from the next play in site.yml
+# (it reaches the container through the WSL incus client).
+- name: The db container
+  ansible.builtin.import_tasks: instance.yml
+
+- name: psql in WSL
+  ansible.builtin.import_tasks: client.yml
+  tags: [db_client]

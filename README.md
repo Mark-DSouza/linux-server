@@ -9,3 +9,379 @@ Turning an old Lenovo E41-15 laptop into a small self-hosted "AWS-like" home clo
 | RDS | PostgreSQL + pgBackRest (backups to Garage) |
 
 See [docs/PLAN.md](docs/PLAN.md) for the agreed design and order of work, and [docs/INSTALL.md](docs/INSTALL.md) for installing Ubuntu Server on the laptop.
+
+## Layout
+
+```
+ansible.cfg                     inventory, roles path, Vault password file
+inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fallback inside),
+                                and service containers (db), reached through the WSL incus client
+inventory/group_vars/all/
+  vars.yml                      plain settings
+  vault.yml                     secrets (Ansible Vault, encrypted)
+site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
+verify.yml                      acceptance checks, run from WSL against the live server
+roles/<name>/                   one role per layer
+```
+
+To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the same name, and add a `Verify: <name>` play to `verify.yml` (before the summary play) whose checks register results as `check_<what>`.
+
+## Workflow (from WSL)
+
+### 1. Install Ansible
+
+```bash
+sudo apt install pipx    # if pipx isn't there yet
+pipx install --include-deps ansible
+pipx ensurepath          # then open a new shell
+```
+
+The incus role also builds the `incus` client for WSL with Go (see [Incus](#incus-ec2)), so Go must be on your `PATH` (a user-level install in `~/.local` is fine).
+
+Ansible connects as `root` with your WSL key (`~/.ssh/id_ed25519`), which the installer put on the server, over Tailscale (see [Tailscale](#tailscale)). Check with `ssh root@homeserver.tail1a72b9.ts.net true`, or on the LAN `ssh root@192.168.0.62 true`.
+
+### 2. Set up the Vault password
+
+The Vault password lives **outside the repo**, at `~/.config/homeserver/vault_pass` (so every checkout and worktree shares it, and it can't be committed). `ansible.cfg` points at it.
+
+New setup (only if you are creating a fresh `vault.yml`):
+
+```bash
+mkdir -p ~/.config/homeserver && chmod 700 ~/.config/homeserver
+(umask 077; head -c 48 /dev/urandom | base64 -w0 > ~/.config/homeserver/vault_pass)
+```
+
+For the existing `vault.yml` in this repo, copy the existing password into that file instead (keep a copy in your password manager: without it the secrets can't be decrypted).
+
+Edit secrets with `ansible-vault edit inventory/group_vars/all/vault.yml`. Name secret variables `vault_*`.
+
+### 3. Apply the configuration
+
+```bash
+ansible-playbook site.yml                 # everything
+ansible-playbook site.yml --tags base     # one layer
+ansible-playbook site.yml --check --diff  # dry run
+```
+
+### 4. Run the acceptance checks
+
+```bash
+ansible-playbook verify.yml
+```
+
+Every check runs even if one fails; the final `summary: every check passed` task lists the names of the checks that failed.
+
+### 5. Idempotency check
+
+Run `ansible-playbook site.yml` a second time. The recap must show `changed=0`.
+
+### Changing the network safely
+
+The installer's `/etc/netplan/00-installer-config.yaml` holds the Wi-Fi password: never print or commit it, and don't rewrite it. The base role backs it up once to `/root/netplan-backup/` and keeps its own settings in `/etc/netplan/90-homeserver-ethernet.yaml`. Before changing netplan, arm a rollback the same way:
+
+```bash
+ssh root@192.168.0.62 "systemd-run --on-active=10min --unit=homeserver-rollback-netplan \
+  /bin/sh -c 'rm -f /etc/netplan/90-homeserver-ethernet.yaml; netplan apply'"
+ansible-playbook site.yml --tags network
+ssh root@192.168.0.62 true && ssh root@192.168.0.62 systemctl stop homeserver-rollback-netplan.timer
+```
+
+### Changing SSH or the firewall safely
+
+Anything that could cut off SSH (ufw, sshd, network) gets a rollback timer first:
+
+```bash
+ssh root@192.168.0.62 "systemd-run --on-active=10min --unit=homeserver-rollback \
+  /bin/sh -c 'ufw --force disable; rm -f /etc/ssh/sshd_config.d/00-homeserver.conf; systemctl reload ssh'"
+ansible-playbook site.yml --tags base
+ssh root@192.168.0.62 true && ssh root@192.168.0.62 systemctl stop homeserver-rollback.timer
+```
+
+If the new login fails, wait 10 minutes and the timer undoes the change.
+
+## Access
+
+- `root`: SSH key only (password login refused). Ansible and Claude use this.
+- `mark`: SSH key or password; `sudo` for root.
+- ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
+- ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT).
+- ufw: traffic routed in from `tailscale0` to `incusbr0` is allowed (the Tailscale subnet route, see [Reaching instances](#reaching-instances-from-wsl)); nothing is routed in from the LAN.
+- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in is kept (the run says so): re-run over a connection the declared rules allow. Rules without such a comment are not touched, but `verify.yml` flags them.
+- Garage S3 (`10.77.0.10:3900`): no host port; reachable on `incusbr0` and through the Tailscale subnet route only (see [Garage](#garage-s3)).
+
+## Tailscale
+
+`homeserver` joins your tailnet (node name `homeserver`), so you can reach it from anywhere with no router ports open. The `tailscale` role installs Tailscale from its official apt repository (Ubuntu doesn't package it), logs in once with an auth key from Vault, and allows SSH (22) and the Incus API/UI (8443) in on `tailscale0`. It also advertises the Incus subnet `10.77.0.0/24` as a route (see [Reaching instances](#reaching-instances-from-wsl)). The server keeps its own DNS (`--accept-dns=false`).
+
+### Manual steps (homelab owner)
+
+1. Create a free account at <https://login.tailscale.com> and turn on MagicDNS (Admin console → DNS; on by default for new tailnets).
+2. Install Tailscale on Windows (<https://tailscale.com/download/windows>) and sign in. WSL routes through the Windows client, so nothing is needed inside WSL; MagicDNS names resolve in WSL through Windows.
+3. Admin console → Settings → Keys → **Generate auth key** (one-off, not reusable, not ephemeral). Put it in Vault as `vault_tailscale_authkey` with `ansible-vault edit inventory/group_vars/all/vault.yml`.
+4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
+   `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
+5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
+6. Admin console → Machines → `homeserver` → **Edit route settings** → tick **`10.77.0.0/24`** and save, to approve the subnet route (once; see below).
+
+The auth key is only used for the first login: once the node is logged in, later runs skip `tailscale up`. A used one-off key can stay in Vault; to rejoin a wiped server, generate a new key and replace it.
+
+### Addressing
+
+The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
+
+LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+
+## Host settings (base role)
+
+| What | How | Tag |
+|---|---|---|
+| Security updates | unattended-upgrades daily; **never restarts on its own**. A pending restart shows in the login message: restart by hand with `sudo reboot`. | `updates` |
+| Swap | zram (`ram / 2`, zstd, priority 100) used first; `/swap.img` (3.3 GiB, priority -1) as fallback. | `swap` |
+| Lid and sleep | logind ignores the lid (and suspend/hibernate keys); sleep, suspend and hibernate are disallowed and their targets masked. | `power` |
+| Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
+| Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
+| Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
+| Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (default `false`). Set it to `true` once the new battery is fitted (charge limit ~60%), then run `ansible-playbook site.yml --tags battery`. | `battery` |
+
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`.
+
+## Incus (EC2)
+
+The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
+
+- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
+- network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet. DHCP hands out `.100`–`.254` only (`incus_bridge_dhcp_ranges`), so fixed instance addresses go below `.100`: `garage` is `.10`, `db` is `.20`.
+- API on port 8443 on every address; ufw decides who can reach it.
+
+### The `incus` client in WSL
+
+The role also sets up WSL as the current user (no sudo):
+
+- builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
+- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e ansible_host=192.168.0.62` points it at the LAN address until the next normal run.)
+
+The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
+
+```bash
+incus launch images:ubuntu/24.04 web          # system container (default remote is homeserver)
+incus exec web -- bash
+incus list
+incus stop web && incus delete web
+incus launch images:ubuntu/24.04 vm1 --vm -c limits.memory=1GiB   # only when a VM is really needed
+```
+
+Images come from the `images:` remote (images.linuxcontainers.org); the server caches them.
+
+### Reaching instances from WSL
+
+Instances get addresses on `10.77.0.0/24`, which `homeserver` advertises as a Tailscale subnet route, so from WSL (home or away) you reach an instance at its own address, e.g. `curl http://10.77.0.23:8000/`. The path is WSL → Windows Tailscale → `homeserver` (IPv4 forwarding on, ufw routes `tailscale0` → `incusbr0`) → the instance. Find an address with `incus list`.
+
+Homelab owner's part, once:
+
+1. **Approve the route**: Admin console → Machines → `homeserver` (shows a *Subnets* badge) → ⋯ → **Edit route settings** → tick `10.77.0.0/24` → Save. Until then the route is advertised but no device uses it.
+2. **Accept routes on Windows**: the Windows client accepts subnet routes by default (tray icon → Settings/Preferences → **Use Tailscale subnets** ticked). WSL uses Windows' routes, so nothing is needed inside WSL.
+
+`verify` launches a container, connects to a port in it from WSL at its 10.77.0.x address, then deletes it.
+
+### Web UI
+
+Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from the third-party Zabbly repository), so `https://homeserver:8443` serves the API only. Use the CLI for now.
+
+### Conventions and RAM budget
+
+The laptop has 3.0 GiB RAM, so:
+
+- **System containers by default.** They share the host kernel and cost little more than the processes in them.
+- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
+- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB (limit; it uses well under that), `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
+- `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.
+
+## Garage (S3)
+
+The `garage` role runs [Garage](https://garagehq.deuxfleurs.fr/) in its own system container, `garage`:
+
+- container from `images:ubuntu/26.04`, `limits.memory=256MiB`, `boot.autostart=true`, `security.nesting=true` (26.04's systemd needs it inside a container), fixed address **`10.77.0.10`** (`garage_ipv4` in `inventory/group_vars/all/vars.yml`).
+- Garage **v2.6.0**, the official static binary, pinned by sha256 in `roles/garage/defaults/main.yml` (Garage publishes no checksum file; the pinned sum matches both the release download and the binary in the official `dxflrs/garage:v2.6.0` image). It runs as the `garage` systemd service, `garage server --single-node`, so the one-node layout is created on first start.
+- metadata (sqlite) and data on the custom volume **`garage-data`**, mounted at `/var/lib/garage`. Deleting or rebuilding the container keeps the objects, the node identity and the layout.
+- S3 API on port **3900** of the container; RPC (3901) and the admin API (3903) listen on the container's loopback only. The rpc secret, admin token and S3 keys are in Vault.
+
+Endpoint: `http://10.77.0.10:3900`, region `garage` (path-style). Nothing is opened on the host itself: S3 is reachable from the Incus network (the bridge), and from the tailnet through the Tailscale subnet route (ufw routes `tailscale0` → `incusbr0`), which is how WSL gets there, at home and away. The LAN has no route to `10.77.0.0/24`, so LAN devices use Tailscale too.
+
+### Buckets and keys
+
+| Bucket | `wsl` key (AWS CLI profile `homeserver`) | `pgbackrest` key |
+|---|---|---|
+| `general` | read, write, owner | – |
+| `pgbackrest` | read | read, write, owner |
+
+Keys are imported into Garage with fixed IDs and secrets from Vault, so they're the same after a rebuild:
+
+| Key | Vault variables |
+|---|---|
+| `wsl` | `vault_garage_wsl_key_id`, `vault_garage_wsl_secret_key` |
+| `pgbackrest` | `vault_garage_pgbackrest_key_id`, `vault_garage_pgbackrest_secret_key` |
+
+Other roles (pgBackRest, #10) use `garage_s3_endpoint`, `garage_s3_region` and the `pgbackrest` entry of `garage_keys` (`garage_keys | selectattr('name', 'equalto', 'pgbackrest') | first` gives `.id` and `.secret`).
+
+**Add a bucket:** add its name to `garage_buckets` in `vars.yml`, give a key access to it under that key's `buckets:` in `garage_keys`, then `ansible-playbook site.yml --tags garage`. Removing a bucket from the list doesn't delete it (do that by hand, `incus exec garage -- garage bucket delete --yes <name>`), but permissions not listed in `garage_keys` are revoked.
+
+**Add a key:** generate an ID and a secret and put them in Vault:
+
+```bash
+echo "GK$(openssl rand -hex 12)"; openssl rand -hex 32
+ansible-vault edit inventory/group_vars/all/vault.yml   # vault_garage_<name>_key_id / _secret_key
+```
+
+then add an entry (`name`, `id`, `secret`, `buckets`) to `garage_keys` and run `--tags garage`.
+
+**Rotate a key:** generate a **new** ID and secret as above, replace both in Vault, and run `--tags garage`: the new key is imported and given the entry's permissions, then the old key (same `name`, old ID) is deleted. Garage can't change a key's secret, and it never accepts a deleted key ID again, so changing only the secret stops the run with an error and changes nothing. A key whose name isn't in `garage_keys` is left alone.
+
+### The AWS CLI in WSL
+
+The role installs AWS CLI v2 as the user into `~/.local` if it isn't there (official installer, `--install-dir ~/.local/aws-cli --bin-dir ~/.local/bin`), and adds a `homeserver` profile, leaving any other profile alone:
+
+- `~/.aws/config`: `[profile homeserver]` with `region = garage` and `endpoint_url = http://10.77.0.10:3900`
+- `~/.aws/credentials`: `[homeserver]` with the `wsl` key (outside the repo, mode 0600)
+
+```bash
+aws --profile homeserver s3 ls
+aws --profile homeserver s3 cp ./file s3://general/file
+export AWS_PROFILE=homeserver   # or for the whole shell
+```
+
+SDKs read the same profile (`AWS_PROFILE=homeserver`, or `boto3.Session(profile_name="homeserver")`).
+
+### Rebuilding the container
+
+```bash
+incus rebuild images:ubuntu/26.04 garage --force   # or: incus delete --force garage
+ansible-playbook site.yml --tags garage
+```
+
+The role recreates/reinstalls everything in the container; the objects on `garage-data` are still there. Garage itself is managed inside the container with `incus exec garage -- garage status` (or `bucket list`, `key list`).
+
+## PostgreSQL (RDS)
+
+The `database` role (`--tags database`) runs PostgreSQL in its own system container `db`:
+
+- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
+- **Data:** the custom storage volume `db-data` (pool `default`) is mounted at `/var/lib/postgresql`, so it holds the cluster (`18/main`). The `postgres` account has the fixed uid/gid 450, so a new container owns the files on it.
+- **PostgreSQL:** Ubuntu 26.04's package (PostgreSQL 18). Small-RAM settings (`shared_buffers=128MB`, `work_mem=4MB`, `max_connections=30`, …) are `db_settings` in `roles/database/defaults/main.yml`, written to `conf.d/10-homeserver.conf`; other tickets add their own `conf.d` files.
+- **Access:** listens on the container's addresses; `pg_hba.conf` allows TCP logins only from `10.77.0.0/24` (`db_hba_networks`), with `scram-sha-256`, plus loopback and peer logins inside the container. Connections from WSL come through the Tailscale subnet router, which SNATs them, so Postgres sees them from the host's bridge address `10.77.0.1` (`inet_client_addr()`), not a `100.x` Tailscale address; the bridge rule covers them. Nothing on the LAN can reach it (ufw routes only `tailscale0` → `incusbr0`).
+
+The second play in `site.yml` configures Postgres *inside* the container. Ansible reaches it with the `community.general.incus` connection through the WSL `incus` client's `homeserver` remote (inventory group `incus_instances`), so the incus role must have set that up first.
+
+### Connecting from WSL
+
+The role puts a portable `psql` in WSL, no sudo: Ubuntu 24.04's `postgresql-client-16` and `libpq5` packages, fetched with `apt-get download` and unpacked under `~/.local/opt/postgresql-client`, with a wrapper at `~/.local/bin/psql`. (A psql 16 client works with the 18 server.) Any other client works too.
+
+```bash
+psql "host=10.77.0.20 dbname=app user=app"          # asks for the password
+ansible-vault view inventory/group_vars/all/vault.yml | grep vault_db_password_app
+```
+
+App connection string: `postgresql://app:<password>@10.77.0.20:5432/app`.
+
+For admin work, become `postgres` inside the container: `incus exec db -- runuser -u postgres -- psql`.
+
+### Adding a database
+
+1. Add a password to Vault: `ansible-vault edit inventory/group_vars/all/vault.yml`, e.g. `vault_db_password_shop: <long random string>` (`openssl rand -hex 24`).
+2. Add the role and database in `inventory/group_vars/all/vars.yml`:
+
+   ```yaml
+   db_roles:
+     - name: shop
+       password: "{{ vault_db_password_shop }}"
+   db_databases:
+     - name: shop
+       owner: shop
+   ```
+3. `ansible-playbook site.yml --tags database`.
+
+Changing a password in Vault and re-applying updates it. Removing an entry does **not** drop the role or database: drop it by hand (`incus exec db -- runuser -u postgres -- dropdb shop`, then `dropuser shop`).
+
+### Rebuilding the container
+
+The data survives deleting the container:
+
+```bash
+incus delete --force db
+ansible-playbook site.yml --tags database
+```
+
+The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data.
+
+`verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
+
+## Backups and restore (pgBackRest)
+
+The `pgbackrest` role (`--tags pgbackrest`, also part of `--tags database`) runs inside `db`, after the database role:
+
+- **pgBackRest** from Ubuntu 26.04's archive (2.58). Config: `/etc/pgbackrest/pgbackrest.conf` (mode 0640, `postgres`; it holds the S3 secret), stanza **`main`**.
+- **Repository:** `s3://pgbackrest/db/` in Garage: `repo1-type=s3`, endpoint `http://10.77.0.10` on port 3900 (`garage_s3_endpoint`; pgBackRest 2.58+ speaks plain HTTP when the endpoint starts with `http://`), region `garage`, path-style URIs, the `pgbackrest` key from Vault. zstd compression, one process.
+- **WAL archiving:** `conf.d/20-pgbackrest.conf` sets `archive_mode = on`, `archive_command = 'pgbackrest --stanza=main archive-push %p'` and `archive_timeout = 15min` (so a restore loses at most ~15 minutes of work if Garage was the only copy; an idle server doesn't switch segments). If Garage is unreachable, WAL waits in `pg_wal`; past 4 GiB (`archive-push-queue-max`) pgBackRest drops it rather than fill the shared disk, and point-in-time restore has a gap until the next full backup.
+- **Schedule:** `pgbackrest-backup.timer` in `db`, nightly at 02:30 UTC (the container's clock): a **full** backup on Sundays, a **differential** the other nights (`/usr/local/bin/pgbackrest-backup`). `Persistent=true` catches up after the server was off. The first run of the role takes a full backup straight away.
+- **Retention** (`vars.yml`): `pgbackrest_retention_full: 2` full backups, `pgbackrest_retention_diff: 6` differentials. WAL is kept back to the oldest full, so point-in-time restore reaches back one to two weeks. pgBackRest expires older backups and WAL after each backup.
+- **Changing archive settings** needs a Postgres restart. The role's handler first parses the whole config with `postgres -C` (a bad value fails the run with the cluster still up), then restarts and waits for `pg_isready`. It also restarts if Postgres is found running without `archive_mode` (for example after an earlier run failed before its handler ran).
+- **Rebuilding `db`** works as before: the cluster on `db-data` is adopted, the role reinstalls pgBackRest, rewrites the configs, restarts Postgres with archiving on, and finds the stanza already in Garage (same cluster, same system id).
+
+Day to day (in `db` as `postgres`):
+
+```bash
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main info            # backups, WAL range
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main check           # archiving healthy?
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --type=full backup   # ad hoc backup
+incus exec db -- systemctl list-timers pgbackrest-backup.timer                   # next run
+incus exec db -- journalctl -u pgbackrest-backup.service                         # last runs
+aws --profile homeserver s3 ls --recursive s3://pgbackrest/db/backup/main/ | tail   # from WSL (read-only key)
+```
+
+### Full restore (replace the live cluster)
+
+Restores the latest backup and replays all archived WAL, so you end up at the last archived transaction. This **overwrites** the live cluster.
+
+```bash
+incus exec db -- systemctl stop postgresql@18-main
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --delta restore
+incus exec db -- systemctl start postgresql@18-main
+incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
+```
+
+`--delta` reuses the files that are already right instead of emptying the data directory first. If the data volume itself is gone, recreate it with `ansible-playbook site.yml --tags database`, stop Postgres, empty `/var/lib/postgresql/18/main` and restore without `--delta`. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+
+### Point-in-time restore
+
+The same, with a target. Recovery replays WAL up to the given time and then promotes the cluster (it starts a new timeline; later WAL from the old one is ignored):
+
+```bash
+incus exec db -- systemctl stop postgresql@18-main
+incus exec db -- runuser -u postgres -- pgbackrest --stanza=main --delta \
+  --type=time --target='2026-12-26 14:30:00+00' --target-action=promote restore
+incus exec db -- systemctl start postgresql@18-main
+```
+
+pgBackRest picks the newest backup taken before the target. Other targets: `--type=xid --target=<xid>`, `--type=lsn --target=<lsn>`, `--type=immediate` (just the end of the backup). After a point-in-time restore, take a full backup (`--type=full backup`) so the new timeline has a fresh starting point.
+
+### Restore into a scratch cluster (live cluster untouched)
+
+To look at old data, or to test a backup, restore into a second data directory in `db` and run it on another port with a tiny config, as `verify` does:
+
+```bash
+incus exec db -- runuser -u postgres -- bash -euc '
+d=/var/lib/postgresql/scratch; rm -rf $d; mkdir -m 0700 $d
+pgbackrest --stanza=main --pg1-path=$d --archive-mode=off \
+  --type=time --target="2026-12-26 14:30:00+00" --target-action=promote restore
+printf "%s\n" "port = 5499" "listen_addresses = '"''"'" "unix_socket_directories = '"'"'$d'"'"'" \
+  "shared_buffers = 16MB" "max_connections = 5" "hot_standby = off" > $d/postgresql.conf
+echo "local all all peer" > $d/pg_hba.conf; : > $d/pg_ident.conf
+/usr/lib/postgresql/18/bin/pg_ctl -D $d -l $d/scratch.log -w start'
+incus exec db -- runuser -u postgres -- psql -h /var/lib/postgresql/scratch -p 5499 app
+# afterwards, always:
+incus exec db -- runuser -u postgres -- bash -c 'd=/var/lib/postgresql/scratch
+/usr/lib/postgresql/18/bin/pg_ctl -D $d -m fast stop; rm -rf $d'
+```
+
+`--archive-mode=off` keeps the scratch cluster from archiving into the repository; it listens on a Unix socket only. The container's 512 MiB limit leaves room for one such cluster next to the live one, not more.
+
+`verify` writes marker rows to the live cluster, takes an incremental backup, checks from WSL that the backup is in the `pgbackrest` bucket, writes a row before and after a noted time, restores to that time into a scratch cluster in `db` (`/var/lib/postgresql/verify-restore`, port 5499), checks it has exactly the rows from before the target, and then stops and removes it (in an `always`, so also on failure) and drops the marker table. It also checks that `pgbackrest check` passes with `archive_mode` on, that the timer is enabled and active, and the configured retention.

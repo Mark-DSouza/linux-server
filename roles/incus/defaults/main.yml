@@ -1,0 +1,18 @@
+# btrfs storage pool as a sparse loop file on / (the install used full-disk
+# LVM, so there is no spare partition). Incus creates it at
+# /var/lib/incus/disks/<pool>.img.
+incus_pool_name: default
+incus_pool_size: 300GiB
+
+# API and web UI. Listens on every address; ufw limits who can reach it.
+incus_https_port: 8443
+
+# WSL client: built from source with Go (Incus publishes no static client
+# binary for the 6.0 LTS series). Keep it in step with the server package
+# (Ubuntu 26.04 ships incus 6.0.5).
+incus_client_version: 6.0.5
+# Name of the WSL client's certificate in the server's trust store.
+incus_client_trust_name: "wsl-{{ lookup('ansible.builtin.pipe', 'hostname') }}"
+# URL of the WSL client's remote: the inventory address (the Tailscale
+# MagicDNS name), so it works at home and away.
+incus_remote_url: "https://{{ ansible_host }}:{{ incus_https_port }}"
