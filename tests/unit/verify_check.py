@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -9,13 +10,18 @@ import yaml
 from render import REPO, walk
 
 
+def answer(args, output, status=0):
+    """A fake command that expects exactly these arguments. If it fails, its output is on stderr."""
+    return (f"[ \"$*\" = {shlex.quote(args)} ] || misused\n"
+            f"printf %s {shlex.quote(output + chr(10) if output else '')} {'>&2' if status else ''}\nexit {status}")
+
+
 def run_check(root, name, cases):
     """Whether the check whose name starts with `name` passes, for each case.
 
-    A case is a list of fake commands, each (command, its expected arguments, its
-    output, its exit status), and the settings to change. A command that fails
-    prints its output as errors. One playbook runs them all in `root`, as this user
-    on this machine.
+    A case is the fake commands, as {command: shell script}, and the settings to
+    change. A script calls `misused` for arguments it doesn't expect, which fails
+    the test. One playbook runs them all in `root`, as this user on this machine.
     """
     plays = yaml.safe_load((REPO / "verify.yml").read_text())
     [(play_vars, task)] = [
@@ -25,11 +31,8 @@ def run_check(root, name, cases):
     for number, (commands, settings) in enumerate(cases):
         fakes = root / str(number)
         fakes.mkdir()
-        for command, args, output, status in commands:
-            (fakes / f"{command}.out").write_text(output + "\n" if output else "")
-            (fakes / command).write_text(
-                f"#!/bin/sh\n[ \"$*\" = \"{args}\" ] || {{ touch \"$0.misused\"; exit 64; }}\n"
-                f"cat \"$0.out\" {'>&2' if status else ''}\nexit {status}\n")
+        for command, script in commands.items():
+            (fakes / command).write_text(f'#!/bin/sh\nmisused() {{ touch "$0.misused"; exit 64; }}\n{script}\n')
             (fakes / command).chmod(0o755)
         (fakes / "settings.yml").write_text(yaml.safe_dump(settings))
         plays.append({

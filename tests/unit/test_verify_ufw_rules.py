@@ -4,7 +4,7 @@ test_firewall_rules.py checks that verify's list of declared rules is the roles'
 """
 
 import pytest
-from verify_check import run_check
+from verify_check import answer, run_check
 
 NAME = "firewall: every ufw rule is declared by a role"
 SSH = "ufw allow from 192.168.0.0/24 to any port 22 proto tcp comment 'base: SSH from LAN'"
@@ -31,7 +31,7 @@ CASES = {
 @pytest.fixture(scope="module")
 def passed(tmp_path_factory):
     """Whether the check passes, by case."""
-    cases = [([("ufw", "show added", output, status)], {}) for (output, status), _ in CASES.values()]
+    cases = [({"ufw": answer("show added", output, status)}, {}) for (output, status), _ in CASES.values()]
     return dict(zip(CASES, run_check(tmp_path_factory.mktemp("rules"), NAME, cases), strict=True))
 
 

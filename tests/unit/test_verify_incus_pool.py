@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from verify_check import run_check
+from verify_check import answer, run_check
 
 NAME = "incus: storage pool is a btrfs loop file"
 IMAGE = "/var/lib/incus/disks/default.img"
@@ -32,8 +32,8 @@ CASES = {
 def passed(tmp_path_factory):
     """Whether the check passes, by case."""
     cases = [
-        ([("incus", "query /1.0/storage-pools/default", incus, 0),
-          ("stat", f"-c %s %b %B {IMAGE}", f"{size} {blocks} 512", 0)], settings)
+        ({"incus": answer("query /1.0/storage-pools/default", incus),
+          "stat": answer(f"-c %s %b %B {IMAGE}", f"{size} {blocks} 512")}, settings)
         for (incus, size, blocks, settings), _ in CASES.values()
     ]
     return dict(zip(CASES, run_check(tmp_path_factory.mktemp("pool"), NAME, cases), strict=True))

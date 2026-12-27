@@ -1,7 +1,7 @@
 """The verify check "garage: nothing is exposed on the host", run with fake `ufw` and `ss` commands."""
 
 import pytest
-from verify_check import run_check
+from verify_check import answer, run_check
 
 NAME = "garage: nothing is exposed on the host"
 
@@ -33,7 +33,7 @@ CASES = {
 def passed(tmp_path_factory):
     """Whether the check passes, by case."""
     cases = [
-        ([("ufw", "status", ufw, ufw_status), ("ss", "-Hltn sport = :3900", ss, ss_status)], {})
+        ({"ufw": answer("status", ufw, ufw_status), "ss": answer("-Hltn sport = :3900", ss, ss_status)}, {})
         for (ufw, ufw_status, ss, ss_status), _ in CASES.values()
     ]
     return dict(zip(CASES, run_check(tmp_path_factory.mktemp("exposure"), NAME, cases), strict=True))

@@ -3,14 +3,8 @@
 tests/integration/base tries the same check on a real sshd.
 """
 
-import json
-import os
-import subprocess
-import sys
-
 import pytest
-import yaml
-from render import REPO, walk
+from verify_check import run_check
 
 NAME = "access: sshd has loaded its current config"
 
@@ -48,53 +42,27 @@ CASES = {
 }
 
 
+def commands(pid, started, changed, journal, journal_status, stat_status):
+    return {
+        "systemctl": f"""case "$*" in
+            *MainPID*) echo "{pid}" ;;
+            *ExecMainStartTimestamp*) echo "{started}" ;;
+            *) misused ;;
+        esac""",
+        # Only sshd's own process counts.
+        "journalctl": f"""case " $* " in
+            *" _PID=812 "*) printf '%s\\n' "{journal}"; exit {journal_status} ;;
+            *) misused ;;
+        esac""",
+        "stat": f"printf '%s\\n' {SSHD_CONFIG} {changed} {SSHD_CONFIG}; exit {stat_status}",
+    }
+
+
 @pytest.fixture(scope="module")
 def passed(tmp_path_factory):
-    """Whether the check passes, by case. One playbook runs them all, as this user on this machine."""
-    root = tmp_path_factory.mktemp("sshd-reloaded")
-    plays = yaml.safe_load((REPO / "verify.yml").read_text())
-    [task] = [t for play in plays for t in walk(play.get("tasks")) if t.get("name", "").startswith(NAME)]
-
-    cases = []
-    for number, (differences, _) in enumerate(CASES.values()):
-        case = DEFAULT | differences
-        fakes = root / str(number)
-        fakes.mkdir()
-        for command, script in {
-            "systemctl": f"""case "$*" in
-                *MainPID*) echo "{case['pid']}" ;;
-                *ExecMainStartTimestamp*) echo "{case['started']}" ;;
-                *) exit 64 ;;
-            esac""",
-            # Only sshd's own process counts.
-            "journalctl": f"""case " $* " in
-                *" _PID=812 "*) printf '%s\\n' "{case['journal']}"; exit {case['journal_status']} ;;
-                *) exit 64 ;;
-            esac""",
-            "stat": f"printf '%s\\n' {SSHD_CONFIG} {case['changed']} {SSHD_CONFIG}; exit {case['stat_status']}",
-        }.items():
-            (fakes / command).write_text(f"#!/bin/sh\n{script}\n")
-            (fakes / command).chmod(0o755)
-        cases.append({
-            "hosts": "localhost",
-            "gather_facts": False,
-            "ignore_errors": True,
-            "environment": {"PATH": f"{fakes}:{os.environ['PATH']}"},
-            "tasks": [task],
-        })
-    (root / "check.yml").write_text(yaml.safe_dump(cases))
-    (root / "ansible.cfg").write_text("")
-
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
-    env |= {"ANSIBLE_CONFIG": str(root / "ansible.cfg"), "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json"}
-    run = subprocess.run(
-        ["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", f"ansible_python_interpreter={sys.executable}",
-         "check.yml"],
-        cwd=root, env=env, text=True, check=False, capture_output=True,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    results = [play["tasks"][0]["hosts"]["localhost"] for play in json.loads(run.stdout)["plays"]]
-    return {case: not result.get("failed", False) for case, result in zip(CASES, results, strict=True)}
+    """Whether the check passes, by case."""
+    cases = [(commands(**DEFAULT | differences), {}) for differences, _ in CASES.values()]
+    return dict(zip(CASES, run_check(tmp_path_factory.mktemp("sshd-reloaded"), NAME, cases), strict=True))
 
 
 @pytest.mark.parametrize("case", CASES)
