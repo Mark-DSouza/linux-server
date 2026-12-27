@@ -710,13 +710,20 @@
 
     # S3 is reached at the container's own address (bridge, or the Tailscale
     # subnet route); nothing Garage-related is opened on the host itself.
-    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"  # noqa: risky-shell-pipe
+    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"
       ansible.builtin.shell: >-
-        ufw status | grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' || true;
-        ss -Hltn 'sport = :{{ garage_s3_port }}'
+        set -e;
+        rules=$(ufw status);
+        listeners=$(ss -Hltn 'sport = :{{ garage_s3_port }}');
+        grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' <<<"$rules" || [ $? -eq 1 ];
+        echo "$listeners"
+      args:
+        executable: /bin/bash
       register: check_garage_not_on_host
       changed_when: false
-      failed_when: check_garage_not_on_host.stdout | trim | length > 0
+      failed_when: >-
+        check_garage_not_on_host.rc != 0 or
+        check_garage_not_on_host.stdout | trim | length > 0
 
     - name: "garage: the admin API and RPC ports are closed to WSL"
       delegate_to: localhost
