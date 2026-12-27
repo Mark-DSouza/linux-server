@@ -143,7 +143,7 @@ GitHub Actions runs everything on every push, every Monday on `main` (to notice 
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | The previous version is applied, then this one on top, as on the laptop. Rows, objects and backups from before are still there. It starts from `main`, and on `main` from its previous commit. If that has no CI yet, the job skips the test and says so; `ci-ok` accepts a skip only after checking that itself. |
 
@@ -338,6 +338,12 @@ ansible-playbook site.yml --tags garage
 ```
 
 The role recreates/reinstalls everything in the container; the objects on `garage-data` are still there. Garage itself is managed inside the container with `incus exec garage -- garage status` (or `bucket list`, `key list`).
+
+### When a container's settings change
+
+A new memory limit or address for `garage` or `db` needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+
+If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
 
 ## PostgreSQL (RDS)
 
