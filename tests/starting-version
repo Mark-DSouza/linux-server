@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Decide which version the upgrade test (tests/e2e/upgrade) starts from: main, or
+# on main its previous commit (for a merge, main as it was before). Prints
+#   commit=<SHA>
+#   outcome=test    or skip: that version is from before the tests could apply it
+# It is a skip only if no commit up to that version ever had tests/target/apply. So
+# once main has it, a branch is never skipped. Whatever can't be determined is a
+# failure. tests/ci-ok asks again before it accepts a skip.
+set -euo pipefail
+
+support=tests/target/apply # what the upgrade test runs from that version
+fail() { echo "No starting version for the upgrade test: $*" >&2; exit 1; }
+
+[ "$(git rev-parse --is-shallow-repository)" = false ] || fail "this checkout doesn't have the whole history"
+case ${GITHUB_REF:-} in
+  refs/heads/main) version="HEAD^1" ;;
+  refs/*) version=refs/remotes/origin/main ;;
+  *) fail "GITHUB_REF is '${GITHUB_REF:-}'" ;;
+esac
+commit=$(git rev-parse --verify --quiet "$version^{commit}") || fail "there is no $version"
+supported_by=$(git rev-list --full-history --max-count=1 "$commit" -- "$support") || fail "can't read the history of $commit"
+
+outcome="test"
+if [ -z "$supported_by" ]; then
+  outcome=skip
+  echo "::notice title=Upgrade test skipped::The starting version, $commit, is from before the tests could apply it" >&2
+fi
+echo "commit=$commit"
+echo "outcome=$outcome"

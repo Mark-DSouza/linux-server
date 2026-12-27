@@ -142,8 +142,27 @@ jobs:
           test: tests/e2e/site
 
   # --- upgrade (#24)
+  upgrade:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # ci-ok needs to know whether this tested the upgrade or skipped it.
+    outputs:
+      outcome: ${{ steps.start.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All commits: the test starts from an earlier version.
+          fetch-depth: 0
+          persist-credentials: false
+      - id: start
+        run: tests/starting-version >>"$GITHUB_OUTPUT"
+      - if: steps.start.outputs.outcome != 'skip'
+        uses: ./.github/actions/test-target
+        with:
+          test: tests/e2e/upgrade
 
-  # The one check to look at: red unless every other job succeeded.
+  # The one check to look at: red unless every other job succeeded. The only skip
+  # it accepts is upgrade's, while there is no version to start from yet.
   ci-ok:
     if: always()
     needs:
@@ -167,11 +186,14 @@ jobs:
       # --- e2e
       - e2e
       # --- upgrade
+      - upgrade
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # All commits, to check that skipping the upgrade test is right.
+          fetch-depth: 0
           persist-credentials: false
       - run: tests/ci-ok <<<"$NEEDS"
         env:
