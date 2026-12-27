@@ -134,6 +134,8 @@ Run them after committing and before pushing (the secret scan reads commits). Th
 
 GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded. The one skip it accepts is an `upgrade` job with no version to start from. It doesn't block merging.
 
+A push takes about 20 minutes and uses about 70 of the account's 2,000 free minutes a month, because GitHub rounds each job up (measured in December 2026). That's enough for some 28 pushes. A newer push cancels the older run on the same branch.
+
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
