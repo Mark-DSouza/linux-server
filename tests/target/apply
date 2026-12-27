@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# Apply layers of site.yml to the test target: tests/target/apply [--twice] <tags>
+# Apply layers of site.yml to the test target:
+#   tests/target/apply [--twice] [--skip <tags>] <tags>
 # <tags> is a list like base,incus, or all. With --twice, a second run follows,
-# and must report no changes.
+# and must report no changes. --skip leaves out the part of a layer that has
+# these tags, such as pgbackrest in database.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 runs=(apply)
+skip=()
 if [ "$1" = --twice ]; then
   runs+=(apply-again)
   shift
 fi
+if [ "$1" = --skip ]; then
+  skip=(--skip-tags "$2")
+  shift 2
+fi
 
 for run in "${runs[@]}"; do
-  playbook "$run" site.yml --tags "$1"
+  playbook "$run" site.yml --tags "$1" "${skip[@]}"
   if ! grep -qvP '\tGathering Facts$' "$TARGET_STATE/$run.tsv"; then
     echo "site.yml has nothing to do for the tags $1"
     exit 1

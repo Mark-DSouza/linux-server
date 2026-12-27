@@ -121,6 +121,13 @@ def test_a_printed_secret_fails(apply):
     assert "contains vault_password" in result.stdout
 
 
+def test_part_of_a_layer_can_be_left_out_of_both_runs(apply, tmp_path):
+    run = outcome("ok") + f"; echo \"$@\" >>{tmp_path}/arguments"
+    result = apply("--twice", "--skip", "pgbackrest", "database", runs=[run, run])
+    assert result.returncode == 0, result.stdout
+    assert (tmp_path / "arguments").read_text() == "site.yml --tags database --skip-tags pgbackrest\n" * 2
+
+
 def test_a_tag_that_selects_no_task_fails(apply):
     assert apply("bsae", runs=["true"]).returncode == 1
 
@@ -145,12 +152,12 @@ RAN = {"check_swap": "ok", "check_wifi": None, "check_disk": "ok"}
 def checks_ran(run, tmp_path):
     """Judge a verify run that had these results, given the list of checks to skip."""
 
-    def checks_ran(results, tags="base", skipped="check_wifi  no Wi-Fi card\n"):
+    def checks_ran(results, tags="base", skipped="check_wifi  no Wi-Fi card\n", left_out=()):
         (tmp_path / "verify.yml").write_text(yaml.safe_dump(VERIFY))
         (tmp_path / "skipped").write_text("# Skipped checks\n\n" + skipped)
         rows = [f"{status}\thost\t{name}\ta name\n" for name, status in results.items() if status]
         (tmp_path / "results").write_text("ok\thost\t\tGathering Facts\n" + "".join(rows))
-        return run("target/checks-ran.py", tags, "verify.yml", "skipped", "results")
+        return run("target/checks-ran.py", tags, "verify.yml", "skipped", "results", *left_out)
 
     return checks_ran
 
@@ -197,6 +204,20 @@ def test_a_check_is_expected_with_any_of_its_tags(checks_ran, tags):
 def test_all_expects_every_check(checks_ran):
     assert checks_ran(RAN | {"check_rules": "ok"}, tags="all").returncode == 0
     assert checks_ran(RAN, tags="all").returncode == 1
+
+
+def test_checks_the_test_leaves_out_by_tag_are_not_expected(checks_ran):
+    result = checks_ran(RAN, tags="base,other", left_out=["firewall"])
+    assert result.returncode == 0, result.stdout
+    assert "check_rules" in result.stdout
+
+
+def test_a_check_left_out_by_tag_that_runs_fails(checks_ran):
+    assert checks_ran(RAN | {"check_rules": "ok"}, tags="base,other", left_out=["firewall"]).returncode == 1
+
+
+def test_leaving_out_a_tag_no_check_has_fails(checks_ran):
+    assert checks_ran(RAN, left_out=["firewal"]).returncode == 1
 
 
 def test_a_tag_that_selects_no_check_fails(checks_ran):
