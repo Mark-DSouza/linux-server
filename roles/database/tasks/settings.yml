@@ -1,0 +1,19 @@
+# Make Postgres use the settings in its config files, now. The pgbackrest role
+# imports this too, for its own settings. Needs a running cluster and
+# db_pg_version.
+
+# Also catches settings that an earlier run wrote and never applied, because the
+# config was rejected or the run was cut off.
+- name: Check that PostgreSQL uses the settings in its files
+  become: true
+  become_user: postgres
+  ansible.builtin.command:
+    argv: [psql, -XAtq, -v, ON_ERROR_STOP=1]
+    stdin: "{{ lookup('ansible.builtin.file', 'unused-settings.sql') }}"
+  register: db_settings_unused
+  changed_when: db_settings_unused.stdout != ''
+  check_mode: false
+  notify: apply postgresql settings
+
+- name: Apply PostgreSQL settings
+  ansible.builtin.meta: flush_handlers

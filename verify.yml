@@ -943,6 +943,20 @@
         check_db_hba_scram_from_allowed_networks.stdout_lines | map('split')
           | map(attribute=1) | reject('equalto', 'scram-sha-256') | list | length > 0
 
+    # A run whose config was rejected, or that was cut off, leaves settings in the
+    # files that Postgres doesn't use. Applying the role again fixes that. The
+    # session can't write.
+    - name: "database: Postgres is running with the settings in its config files"
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: ["{{ incus_client_bin }}", exec, "{{ db }}", --env, "PGOPTIONS=-c default_transaction_read_only=on", --,
+               runuser, -u, postgres, --, psql, -XAtq, -v, ON_ERROR_STOP=1]
+        stdin: "{{ lookup('ansible.builtin.file', 'roles/database/files/unused-settings.sql') }}"
+      register: check_db_settings_in_use
+      changed_when: false
+      failed_when: check_db_settings_in_use.rc != 0 or check_db_settings_in_use.stdout != ''
+      tags: [postgres_config]
+
 - name: "Verify: pgbackrest"
   hosts: homeserver
   gather_facts: false

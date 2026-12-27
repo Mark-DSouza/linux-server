@@ -118,7 +118,8 @@ The static checks lint the Ansible code, YAML, shell, Python and GitHub workflow
 The unit tests need no server either:
 
 - **Lockout logic:** which stale ufw rules `ssh_session_rules.py` keeps for an open SSH session. The tests named `known_gap` record rules it gets wrong today.
-- **Templates:** each one is rendered by Ansible with the real settings and made-up secrets. Shell scripts go through shellcheck, and systemd, netplan, sshd and PostgreSQL read their own configs. WSL has no sshd or PostgreSQL server, so those two tests are skipped there and run in CI.
+- **Templates:** each one is rendered by Ansible with the real settings and made-up secrets. Shell scripts go through shellcheck, and systemd, netplan, sshd and PostgreSQL read their own configs. WSL has no sshd or PostgreSQL server, so the tests that need one are skipped there and run in CI.
+- **Unused Postgres settings:** the query with which the database role and `verify` find settings that Postgres doesn't use, asked of a scratch cluster.
 - **Firewall rules:** the final rules each role declares.
 
 GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
@@ -131,7 +132,7 @@ The `lockout` job tests the protection against locking yourself out, from a clie
 
 The `garage` job also deletes the `garage` container and applies the role again: objects stored earlier must come back with the same checksums, using the same keys.
 
-The `backup` job takes real backups into Garage and restores one to a point in time (`verify`'s own check), then deletes and rebuilds the `db` container: the earlier backups must still be listed, archiving must work, and the nightly backup service must add a new one. It also breaks the Postgres config on purpose: the run must fail without restarting Postgres.
+The `backup` job takes real backups into Garage and restores one to a point in time (`verify`'s own check), then deletes and rebuilds the `db` container: the earlier backups must still be listed, archiving must work, and the nightly backup service must add a new one. It also breaks the Postgres config on purpose: the run must fail and leave Postgres running on its old settings, `verify` must notice settings that aren't in use, and the next run must apply them.
 
 The `e2e` job (`tests/e2e/site`) applies the whole of `site.yml` to a clean runner, a second time without changes, and runs the whole of `verify.yml`. Then it breaks things on purpose: root password login allowed, an undeclared ufw rule, Garage stopped, the backup timer disabled. Each time `verify.yml` must fail on exactly the checks for that breakage, and pass again once it's undone. It also shows that a broken sshd config isn't loaded when a later role applies pending changes halfway through a run.
 
@@ -344,6 +345,14 @@ For admin work, become `postgres` inside the container: `incus exec db -- runuse
 
 Changing a password in Vault and re-applying updates it. Removing an entry does **not** drop the role or database: drop it by hand (`incus exec db -- runuser -u postgres -- dropdb shop`, then `dropuser shop`).
 
+### Changing Postgres settings
+
+Change `db_settings` (`roles/database/defaults/main.yml`) or `pgbackrest_pg_settings` (`roles/pgbackrest/defaults/main.yml`) and apply `--tags database`. Both roles handle it the same way:
+
+- They first have Postgres parse the whole config, and `pg_hba.conf`. A bad value fails the run, and Postgres keeps running on its old settings.
+- Then they reload Postgres, or restart it if one of the settings needs that.
+- They also ask Postgres whether it uses everything in its files (`roles/database/files/unused-settings.sql`), so a run applies what an earlier failed or interrupted run left behind. `verify` asks the same.
+
 ### Rebuilding the container
 
 The data survives deleting the container:
@@ -368,7 +377,7 @@ The `pgbackrest` role (`--tags pgbackrest`, also part of `--tags database`) runs
 - **WAL archiving:** `conf.d/20-pgbackrest.conf` sets `archive_mode = on`, `archive_command = 'pgbackrest --stanza=main archive-push %p'` and `archive_timeout = 15min` (so a restore loses at most ~15 minutes of work if Garage was the only copy; an idle server doesn't switch segments). If Garage is unreachable, WAL waits in `pg_wal`; past 4 GiB (`archive-push-queue-max`) pgBackRest drops it rather than fill the shared disk, and point-in-time restore has a gap until the next full backup.
 - **Schedule:** `pgbackrest-backup.timer` in `db`, nightly at 02:30 UTC (the container's clock): a **full** backup on Sundays, a **differential** the other nights (`/usr/local/bin/pgbackrest-backup`). `Persistent=true` catches up after the server was off. The first run of the role takes a full backup straight away.
 - **Retention** (`vars.yml`): `pgbackrest_retention_full: 2` full backups, `pgbackrest_retention_diff: 6` differentials. WAL is kept back to the oldest full, so point-in-time restore reaches back one to two weeks. pgBackRest expires older backups and WAL after each backup.
-- **Changing archive settings** needs a Postgres restart. The role's handler first parses the whole config with `postgres -C` (a bad value fails the run with the cluster still up), then restarts and waits for `pg_isready`. It also restarts if Postgres is found running without `archive_mode` (for example after an earlier run failed before its handler ran).
+- **Changing archive settings** works like the other Postgres settings, see [Changing Postgres settings](#changing-postgres-settings).
 - **Rebuilding `db`** works as before: the cluster on `db-data` is adopted, the role reinstalls pgBackRest, rewrites the configs, restarts Postgres with archiving on, and finds the stanza already in Garage (same cluster, same system id).
 
 Day to day (in `db` as `postgres`):
@@ -393,7 +402,32 @@ incus exec db -- systemctl start postgresql@18-main
 incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
 ```
 
-`--delta` reuses the files that are already right instead of emptying the data directory first. If the data volume itself is gone, recreate it with `ansible-playbook site.yml --tags database`, stop Postgres, empty `/var/lib/postgresql/18/main` and restore without `--delta`. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+`--delta` reuses the files that are already right instead of emptying the data directory first. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+
+### Restore after losing the `db-data` volume
+
+1. Make a new container and volume. This run is **expected to fail** at "Check the repository and WAL archiving", with `ERROR: [028]: backup and archive info files exist but do not match the database`: the new, empty cluster isn't the one in the backups. The backups are left alone.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ```
+
+2. Replace the empty cluster with the latest backup and all archived WAL:
+
+   ```bash
+   incus exec db -- systemctl stop postgresql@18-main
+   incus exec db -- find /var/lib/postgresql/18/main -mindepth 1 -delete
+   incus exec db -- runuser -u postgres -- pgbackrest --stanza=main restore
+   incus exec db -- systemctl start postgresql@18-main
+   incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
+   ```
+
+3. Apply the role again. The first run stopped before it installed the nightly backup timer, so without this there are no new backups.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ansible-playbook verify.yml --tags database
+   ```
 
 ### Point-in-time restore
 
