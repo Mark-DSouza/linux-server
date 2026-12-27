@@ -9,7 +9,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
+fail() { echo "FAILED: $*" | tee -a "$TARGET_STATE/failures"; }
 incus() { ~/.local/bin/incus "$@"; }
 in_instance() { incus exec "homeserver:$1" -- "${@:2}"; }
 in_db() { in_instance db "$@"; }
@@ -48,6 +48,7 @@ dry_run() {
   state >"$TARGET_STATE/before"
   playbook "$name" site.yml --check --diff "$@" || fail "$what: the dry run failed"
   state >"$TARGET_STATE/after"
+  in_db ls -l --time-style=full-iso /var/log/pgbackrest
   diff "$TARGET_STATE/before" "$TARGET_STATE/after" || fail "$what: the dry run changed the above"
   grep -q '^DRY RUN: ' "$log" || fail "$what: the dry run has no summary"
   { awk -F'\t' '$1 == "changed" {print "changed: " $4}' "$TARGET_STATE/$name.tsv"

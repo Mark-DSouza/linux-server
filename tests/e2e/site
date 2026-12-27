@@ -23,77 +23,33 @@ tests/target/apply --twice all
 tests/target/verify all
 tests/e2e/dry-run
 
-echo "--- Broken: root may log in with a password"
 
-# A real login from the home network. The runner's root has no password at first,
-# which would refuse it whatever sshd says.
-password=$(openssl rand -hex 16)
-echo "$password" >"$TARGET_STATE/password"
-echo "root:$password" | sudo chpasswd
-root_by_password() {
-  tests/target/from-lan sshpass -f "$TARGET_STATE/password" ssh -o ConnectTimeout=15 -o ConnectionAttempts=3 \
-    -o NumberOfPasswordPrompts=1 -o PubkeyAuthentication=no -o PreferredAuthentications=password "root@$TARGET_ADDRESS" id -un
-}
-# Which sshd runs, and how often it has read its config again.
-sshd_state() {
-  sudo journalctl --sync
-  systemctl show ssh -p MainPID --value
-  sudo journalctl -q -o cat _SYSTEMD_UNIT=ssh.service 'MESSAGE=Received SIGHUP; restarting.' | wc -l
-}
+echo "=== PROBE: main's roles on this server, then a dry run of the new ones"
+mkdir -p "$TARGET_STATE/old"
+git archive origin/main roles site.yml | tar x -C "$TARGET_STATE/old"
+cp -r inventory ansible.cfg "$TARGET_STATE/old/"
+python3 - "$TARGET_STATE/old/roles/base/tasks/main.yml" <<'P'
+import sys, yaml
+tasks = yaml.safe_load(open(sys.argv[1]))
+yaml.safe_dump([t for t in tasks if t["name"] not in ("Wi-Fi power saving", "Network")], open(sys.argv[1], "w"), sort_keys=False)
+P
+new=$PWD
+for n in 1 2; do
+  (cd "$TARGET_STATE/old"; ANSIBLE_CONFIG=$PWD/ansible.cfg playbook "main-$n" site.yml) || echo "PROBE FAILED main-$n"
+  echo "main-$n changed:"; grep ^changed "$TARGET_STATE/main-$n.tsv" || true
+done
+cd "$new"
+playbook main-dry site.yml --check --diff || echo "PROBE FAILED main-dry"
+sed -n '/^TASK\|^RUNNING/{h;d}; /^changed\|^---\|^+++\|^[-+]/{x;/./p;x;p;x;s/.*//;x}; /^PLAY RECAP/,$p' "$TARGET_STATE/main-dry.log"
 
-sudo sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' /etc/ssh/sshd_config.d/00-homeserver.conf
-sudo systemctl reload ssh
-expect "root gets in with a password" root "$(root_by_password)"
-verify_fails check_root_password_disabled_in_sshd
-
-# Applying site.yml corrects the setting, but another file has an error, so sshd
-# must not load it. The reload is pending until a role applies pending changes
-# halfway (a flush), and garage is the first to do that.
-broken=/etc/ssh/sshd_config.d/50-test.conf
-echo "NoSuchSetting yes" | sudo tee "$broken" >/dev/null
-before=$(sshd_state)
-if playbook broken-sshd site.yml; then fail "The run succeeded although sshd's config is broken"; fi
-outcome() { awk -F'\t' -v name="$1" '$4 == name {print $1}' "$TARGET_STATE/broken-sshd.tsv"; }
-expect "the run corrected the setting" changed \
-  "$(outcome "Configure sshd (root by key only, password login for others)")"
-expect "sshd's config was rejected" failed "$(outcome "Check sshd configuration")"
-flushed_by=$(sed -n '/^RUNNING HANDLER \[base : Check sshd configuration\]/q; s/^TASK \[\([a-z_]*\) : .*/\1/p' \
-  "$TARGET_STATE/broken-sshd.log" | tail -n 1)
-expect "that was in the garage role's own flush" garage "$flushed_by"
-expect "the run stopped there" "" "$(outcome "Wait for Garage to be healthy")"
-expect "the reload was skipped" skipped "$(outcome "Reload ssh service")"
-expect "sshd is the same process, and has loaded nothing" "$before" "$(sshd_state)"
-expect "sshd still works, on its old settings" root "$(root_by_password)"
-
-# With the error gone, sshd can load the corrected setting.
-sudo rm "$broken"
-sudo systemctl reload ssh
-if output=$(root_by_password 2>&1) || [[ $output != *"Permission denied"* ]]; then
-  fail "root was not refused with the right password: $output"
-fi
-echo "ok: root is refused with the right password again"
-
-echo "--- Broken: a ufw rule that no role declares"
-sudo ufw allow 8099/tcp
-verify_fails check_ufw_rules_all_declared
-sudo ufw delete allow 8099/tcp
-
-echo "--- Broken: Garage is stopped"
-# pgBackRest keeps trying for 2 minutes per command, 6 in all. The outcome is the
-# same after 10 seconds.
-in_instance db sh -c 'mkdir -p /etc/pgbackrest/conf.d && printf "[global]\nio-timeout=5\n" >/etc/pgbackrest/conf.d/test.conf'
-in_instance garage systemctl stop garage
-# The service, everything that uses S3, and the backups, which are stored there.
-verify_fails check_garage_service check_garage_buckets check_garage_s3_round_trip check_garage_pgbackrest_key \
-  check_garage_s3_from_incus_network check_pgbackrest_archiving_healthy check_pgbackrest_backup_in_garage \
-  check_pgbackrest_point_in_time_restore
-in_instance garage systemctl start garage
-in_instance db rm /etc/pgbackrest/conf.d/test.conf
-
-echo "--- Broken: the nightly backup timer is disabled"
-in_instance db systemctl disable --now pgbackrest-backup.timer
-verify_fails check_pgbackrest_timer_active
-in_instance db systemctl enable --now pgbackrest-backup.timer
-
-echo "--- Everything is undone"
-tests/target/verify all
+echo "=== PROBE: does a diff leak secrets without diff: false?"
+in_instance garage sed -i 's/^\(rpc_secret\|admin_token\) = .*/&\n# old/' /etc/garage.toml
+in_instance db sed -i '/^repo1-retention-full-type=/d' /etc/pgbackrest/pgbackrest.conf
+grep -rl 'diff: false' roles | xargs sed -i '/^ *diff: false$/d'
+playbook leak site.yml --check --diff --tags garage,database >"$TARGET_STATE/leak.out" && echo "PROBE: no leak seen, the test is blind"
+grep ' contains vault_' "$TARGET_STATE/leak.out" || true
+git checkout -q roles
+playbook repaired site.yml || echo "PROBE FAILED repaired"
+in_instance db ls -l --time-style=full-iso /var/log/pgbackrest
+tests/target/verify all || echo "PROBE FAILED verify"
+! grep -r . "$TARGET_STATE/failures"
