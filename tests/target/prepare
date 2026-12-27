@@ -93,3 +93,6 @@ sudo install -m 600 ~/.ssh/id_ed25519.pub /root/.ssh/authorized_keys
 sudo systemctl start ssh
 ssh-keyscan -T 30 "$TARGET_ADDRESS" >>~/.ssh/known_hosts
 ansible homeserver -m ansible.builtin.ping
+
+# TEMPORARY: the lowest free disk space, sampled every second.
+setsid nohup bash -c 'min=999999; while sleep 1; do now=$(df --output=avail -m / | tail -1); if [ "$now" -lt "$min" ]; then min=$now; echo "$(date +%T) $now MB" >>/tmp/lowest; fi; done' </dev/null >/dev/null 2>&1 &

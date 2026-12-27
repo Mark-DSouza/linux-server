@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Backups of the database into Garage on a throwaway server: the pgbackrest role
+# applies on top of garage and database, a second run changes nothing, and verify
+# backs up and restores to a point in time. Backups carry on after the db container
+# is rebuilt. A config that Postgres would reject never causes a restart.
+set -uo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "FAILED: $*"; exit 1; }
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
+  echo "ok: $1"
+}
+in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
+postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
+backups() {
+  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
+}
+# verify checks that its scratch cluster is gone, but not its rows.
+verify_backups() {
+  tests/target/verify "$1"
+  expect "verify left no rows behind" "" "$(postgres "select to_regclass('verify_pgbackrest')")"
+}
+
+tests/target/packaged-incus-client
+tests/target/apply base,incus,garage,database
+conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
+restart() { in_db sh -c 'systemctl reset-failed; systemctl restart "postgresql@$(ls /etc/postgresql)-main"'; }
+state() {
+  echo "PROBE $1: active=$(in_db sh -c 'systemctl is-active "postgresql@$(ls /etc/postgresql)-main"' || true)" \
+    "started=$(postgres "select pg_postmaster_start_time()" 2>&1 | head -1 || true)" \
+    "archive_mode=$(postgres "show archive_mode" 2>&1 | head -1 || true)" \
+    "archive_timeout=$(postgres "show archive_timeout" 2>&1 | head -1 || true)"
+}
+
+# 1. Can the check for leftover rows fail?
+postgres "create table verify_pgbackrest (n int)"
+echo "PROBE leftover table: $(postgres "select to_regclass('verify_pgbackrest')")"
+postgres "drop table verify_pgbackrest"
+
+# 2. archive_timeout changed, run rejected, bad value removed: does the next run apply it?
+in_db sed -i 's/^archive_timeout = .*/archive_timeout = 5min/' "$conf_d/20-pgbackrest.conf"
+restart; state "2 before"
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+playbook probe2 site.yml --tags database && echo "PROBE 2: run succeeded"
+state "2 after the rejected run"
+in_db rm "$conf_d/99-test.conf"
+tests/target/apply database
+state "2 after the next run"
+tests/target/verify pgbackrest && echo "PROBE 2: verify is green"
+echo "PROBE 2 file: $(in_db grep archive_timeout "$conf_d/20-pgbackrest.conf")"
+restart; state "2 after a restart by hand"
+
+# 3. The database role's own restart, with a bad value in conf.d.
+in_db sed -i 's/^work_mem = .*/work_mem = 5MB/' "$conf_d/10-homeserver.conf"
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+state "3 before"
+playbook probe3 site.yml --tags database && echo "PROBE 3: run succeeded"
+awk -F'\t' '$1 == "failed" {print "PROBE 3 failed task: " $4}' "$TARGET_STATE/probe3.tsv"
+state "3 after"
+in_db rm "$conf_d/99-test.conf"
+restart; state "3 repaired"
+
+# 4. The guard removed from the handler: the real test's steps must notice.
+python3 - <<'END'
+import re
+p = "roles/pgbackrest/handlers/main.yml"
+s = open(p).read()
+new = re.sub(r"  when:\n    - pgbackrest_pg_config_check.rc .*\n    - pgbackrest_pg_config_check is not failed\n", "", s)
+assert new != s
+open(p, "w").write(new)
+END
+# How a task or handler of the rejected run ended.
+outcome() { awk -F'\t' -v name="$1" '$4 == name {print $1}' "$TARGET_STATE/rejected-config.tsv"; }
+
+# Postgres runs without archiving, so the role changes 20-pgbackrest.conf and
+# wants a restart. Another file has a value that would keep Postgres from starting.
+in_db sed -i 's/^archive_mode = .*/archive_mode = off/' "$conf_d/20-pgbackrest.conf"
+in_db sh -c 'systemctl restart "postgresql@$(ls /etc/postgresql)-main"'
+expect "before: Postgres runs without archiving" off "$(postgres "show archive_mode")"
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+started=$(postgres "select pg_postmaster_start_time()")
+
+trap 'state "4 at the end"' EXIT
+if playbook rejected-config site.yml --tags database; then
+  fail "The run succeeded although Postgres can't read its config"
+fi
+expect "the role changed its settings" changed "$(outcome "Turn on WAL archiving to pgBackRest")"
+expect "the check rejected the config" failed "$(outcome "Check the PostgreSQL config before restarting")"
+state "4 after"; expect() { [ "$2" = "$3" ] && echo "PROBE 4 ok: $1" || echo "PROBE 4 NOTICED: $1: wanted $2, got $3"; }
+expect "the restart was skipped" skipped "$(outcome "Restart PostgreSQL for WAL archiving")"
+expect "Postgres was not restarted" "$started" "$(postgres "select pg_postmaster_start_time()")"
+expect "Postgres still uses its old config" off "$(postgres "show archive_mode")"
+
