@@ -10,12 +10,16 @@ runs:
     - uses: ./.github/actions/test-tools
 
     - shell: bash
-      run: tests/target/prepare
+      run: tests/target/prepare && tests/target/space
 
     - shell: bash
       run: '"$TEST"'
       env:
         TEST: ${{ inputs.test }}
+
+    - if: always()
+      shell: bash
+      run: tests/target/space
 
     - if: failure()
       shell: bash

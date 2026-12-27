@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, for every layer that runs in Incus.
+command -v incus || exit 0
+set -x
+systemctl status --no-pager --lines=5 incus.socket incus
+incus storage show default
+incus storage info default
+du --human-readable /var/lib/incus/disks/default.img
+incus network show incusbr0
+incus network list-leases incusbr0
+incus list --columns=ns4tSc
+incus storage volume list default
+incus image list
+incus config trust list
+incus operation list
+incus warning list
+nft list ruleset
+sysctl net.ipv4.ip_forward
+journalctl --no-pager --lines=200 --unit=incus
+for instance in $(incus list --format=csv --columns=n); do
+  incus config show --expanded "$instance"
+  incus info --show-log "$instance"
+  incus exec "$instance" -- systemctl --failed --no-pager
+  incus exec "$instance" -- journalctl --no-pager --lines=200
+done
+# The control node's side.
+sudo -H -u runner /home/runner/.local/bin/incus remote list
