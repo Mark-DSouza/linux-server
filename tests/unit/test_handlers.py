@@ -17,15 +17,12 @@ from render import REPO
 
 # A task's settings that decide whether it runs and what its result means.
 KEPT = {"name", "listen", "register", "when", "changed_when", "failed_when"}
-# What the database's own check compares with.
-SETTINGS = {"pgbackrest_pg_settings": {"archive_mode": "on"}}
 
 # Checks and what may only happen after them: play in site.yml, role, notified name, check, guarded handler.
 GUARDS = {
     "sshd": (0, "base", "Reload sshd", "Check sshd configuration", "Reload ssh service"),
     "netplan": (0, "base", "Apply netplan", "Generate netplan config", "Reload networkd"),
-    "postgres": (1, "pgbackrest", "restart postgresql for archiving",
-                 "Check the PostgreSQL config before restarting", "Restart PostgreSQL for WAL archiving"),
+    "postgres": (1, "database", "apply postgresql settings", "Check the PostgreSQL config", "Restart PostgreSQL"),
 }
 
 
@@ -37,7 +34,7 @@ def handlers(tmp_path):
         real = yaml.safe_load((REPO / "site.yml").read_text())[play]
         fakes = [
             {key: value for key, value in handler.items() if key in KEPT}
-            | {"ansible.builtin.command": "/bin/false" if handler["name"] in failing else "echo on"}
+            | {"ansible.builtin.command": "/bin/false" if handler["name"] in failing else "true"}
             for handler in yaml.safe_load((REPO / f"roles/{role}/handlers/main.yml").read_text())
             if handler["name"] not in missing
         ]
@@ -51,7 +48,6 @@ def handlers(tmp_path):
             "hosts": "localhost",
             "gather_facts": False,
             "force_handlers": real.get("force_handlers", False),
-            "vars": SETTINGS,
             "tasks": tasks,
             "handlers": fakes,
         }], sort_keys=False))
