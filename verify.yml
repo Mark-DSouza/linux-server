@@ -197,7 +197,7 @@
         check_tailscale_advertises_subnet.rc != 0 or
         incus_bridge_subnet not in (check_tailscale_advertises_subnet.stdout | from_json)
 
-    - name: "tailscale: IP forwarding is on and persists across reboots"
+    - name: "tailscale: IP forwarding is on and persists across reboots"  # noqa: risky-shell-pipe
       ansible.builtin.shell: >-
         sysctl -n net.ipv4.ip_forward;
         grep -hs '^net.ipv4.ip_forward *= *1' /etc/sysctl.d/*.conf | head -n1
@@ -259,7 +259,7 @@
   tags: [base]
   ignore_errors: true
   tasks:
-    - name: "host: unattended security upgrades are on, automatic restart is off"
+    - name: "host: unattended security upgrades are on, automatic restart is off"  # noqa: risky-shell-pipe
       ansible.builtin.shell: >-
         apt-config dump
         | grep -E '^(APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)|Unattended-Upgrade::(Automatic-Reboot|Allowed-Origins::)) '
@@ -357,7 +357,7 @@
         (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
         (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
 
-    - name: "host: the login message warns when a disk is nearly full"
+    - name: "host: the login message warns when a disk is nearly full"  # noqa: risky-shell-pipe
       # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
       ansible.builtin.shell: >-
         echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
@@ -680,7 +680,7 @@
           loop: [garage-up, garage-down]
           changed_when: false
 
-    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"
+    - name: "garage: the pgbackrest key writes to pgbackrest and is refused on general"  # noqa: risky-shell-pipe
       delegate_to: localhost
       ansible.builtin.shell: >-
         echo marker | aws s3 cp - s3://pgbackrest/verify-marker >/dev/null && echo pgbackrest-write-ok;
@@ -710,7 +710,7 @@
 
     # S3 is reached at the container's own address (bridge, or the Tailscale
     # subnet route); nothing Garage-related is opened on the host itself.
-    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"
+    - name: "garage: nothing is exposed on the host (no ufw rule, no listener on {{ garage_s3_port }})"  # noqa: risky-shell-pipe
       ansible.builtin.shell: >-
         ufw status | grep -E '^{{ garage_s3_port }}(/tcp)?[ (]' || true;
         ss -Hltn 'sport = :{{ garage_s3_port }}'

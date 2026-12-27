@@ -81,7 +81,9 @@
 
     - name: Check every new key was imported
       vars:
-        refused: "{{ garage_key_import.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 409) | map(attribute='item.item.name') | list }}"
+        refused: >-
+          {{ garage_key_import.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 409)
+          | map(attribute='item.item.name') | list }}
       ansible.builtin.assert:
         that: refused | length == 0
         fail_msg: >-
