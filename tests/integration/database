@@ -33,3 +33,22 @@ in_db sh -c 'journalctl --no-pager; cat /var/log/postgresql/*.log' >"$TARGET_STA
 grep -qF "Invoked with" "$TARGET_STATE/db-logs" || fail "Ansible's calls are not in the container's journal"
 if grep -qFf "$TARGET_STATE/db-passwords" "$TARGET_STATE/db-logs"; then fail "The container's logs contain a password"; fi
 echo "ok: the container's logs contain no password"
+
+# TEMPORARY (#21): the state an adoption leaves when it is interrupted just after pg_createcluster.
+set +e
+echo "=== PROBE interrupted adoption"
+in_db sh -c 'systemctl stop postgresql@18-main; cd /var/lib/postgresql/18 && mv main main.adopt && rm -rf /etc/postgresql/18/main && pg_createcluster 18 main; ls -l /var/lib/postgresql/18'
+tests/target/apply --skip pgbackrest database; echo "PROBE apply rc=$?"
+echo "PROBE cluster before=$cluster now=$(cluster_id)"
+tests/target/psql app -c "select count(*) from rebuild_test"; echo "PROBE rows rc=$?"
+tests/target/verify --skip pgbackrest database | tail -5; echo "PROBE verify rc=${PIPESTATUS[0]}"
+tests/target/psql app -c "create table written_since (n integer)" -c "insert into written_since values (1)"
+in_db ls -l /var/lib/postgresql/18
+echo "=== PROBE rebuild after that"
+~/.local/bin/incus delete --force homeserver:db
+tests/target/apply --skip pgbackrest database; echo "PROBE apply rc=$?"
+echo "PROBE cluster now=$(cluster_id)"
+tests/target/psql app -c "select count(*) from rebuild_test"; echo "PROBE rows rc=$?"
+tests/target/psql app -c "select count(*) from written_since"; echo "PROBE written_since rc=$?"
+in_db ls -l /var/lib/postgresql/18
+exit 0
