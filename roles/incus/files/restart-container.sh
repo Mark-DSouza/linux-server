@@ -26,7 +26,7 @@ inside() {
 # Sets alive to yes, no or unknown: whether the service has a process. Asking the
 # kernel and not systemd, which may not answer any more. Without its own line in
 # the list, ps itself has failed.
-look() {
+check_alive() {
   local list
   alive=unknown
   list=$(inside 30 ps -C "ps,$process" -o stat=) || return 0
@@ -58,7 +58,7 @@ still_up() {
 give_up() {
   local unit now up="It is still up"
   for unit in $running; do inside 120 systemctl start "$unit" || true; done
-  look
+  check_alive
   case $alive in
     yes) now="is running" ;;
     no) now="is NOT running, and didn't start again" ;;
@@ -82,12 +82,12 @@ fi
 how=restarted
 status=$(state) # without an answer the script ends here
 if [ "$status" = RUNNING ]; then
-  look
+  check_alive
   before=$alive
   running=$(names) || running=
   [ "$before" = no ] || [ -n "$running" ] || give_up "It isn't known which unit to start again after stopping $units"
   inside "$service_limit" systemctl stop "$units" || true
-  look
+  check_alive
   [ "$alive" = no ] || give_up "$units didn't stop"
   # One that wasn't running has nothing to lose.
   [ "$before" = no ] || stopped_cleanly || give_up "$units didn't stop cleanly"

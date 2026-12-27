@@ -23,7 +23,7 @@ conf=$conf_root/$version/main
 staging=$conf_root.new # next to it, so that a rename is one step
 PATH=$PATH:/usr/share/postgresql-common
 
-stop() {
+refuse() {
   echo "$data.adopt exists, and it isn't certain which of these holds your data. Nothing was changed."
   for dir in "$data" "$data.adopt"; do
     if [ ! -e "$dir" ]; then echo "$dir : doesn't exist"; continue; fi
@@ -52,9 +52,9 @@ flock --wait 300 9 || { echo "Another run is still working on the cluster. Apply
 
 done=unchanged
 if [ -e "$data.adopt" ] || [ -L "$data.adopt" ]; then
-  [ -e "$data.adopt/PG_VERSION" ] || stop
+  [ -e "$data.adopt/PG_VERSION" ] || refuse
   # rmdir removes nothing but an empty directory.
-  if [ -e "$data" ] || [ -L "$data" ]; then rmdir "$data" 2>/dev/null || stop; fi
+  if [ -e "$data" ] || [ -L "$data" ]; then rmdir "$data" 2>/dev/null || refuse; fi
   mv -T "$data.adopt" "$data"
   done=finished
 fi
