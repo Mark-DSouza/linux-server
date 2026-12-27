@@ -25,6 +25,14 @@ export ANSIBLE_VAULT_PASSWORD_FILE=$TARGET_STATE/vault_pass
 export ANSIBLE_CALLBACK_PLUGINS=$PWD/tests/target/callback_plugins
 export ANSIBLE_CALLBACKS_ENABLED=results
 
+# Copy stdin to stdout, with each secret replaced by its name. For output that
+# isn't a playbook's: Garage, for one, logs the ID of the key in every request.
+hide_secrets() {
+  local names=/dev/null
+  [ ! -e "$TARGET_STATE/secrets" ] || names=$TARGET_STATE/secrets
+  sed --unbuffered --file <(sed 's/^\([^ ]*\) \(.*\)$/s|\2|<\1>|g/' "$names")
+}
+
 # playbook <name> <ansible-playbook arguments>: run it, keeping the output in
 # $TARGET_STATE/<name>.log and each task's outcome in <name>.tsv (columns:
 # see callback_plugins/results.py). Fails if a secret was printed.

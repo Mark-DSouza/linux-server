@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Print the state of the test target after a failure: one group of output per
-# script in diagnose.d. A layer adds a script of its own there.
+# script in diagnose.d. A layer adds a script of its own there. Secrets are
+# replaced by their names.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 
 for script in tests/target/diagnose.d/*; do
   echo "::group::diagnose: $(basename "$script")"
-  sudo bash "$script" 2>&1
+  sudo bash "$script" 2>&1 | hide_secrets
   echo "::endgroup::"
 done

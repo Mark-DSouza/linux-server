@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run the AWS CLI against the test target's Garage with one of its keys:
+#   tests/target/s3 <key name> <aws arguments>
+# <key name> is a name in garage_keys, such as wsl or pgbackrest. The credentials
+# are the job's own secrets, not the profile that the garage role writes, so this
+# shows whether Garage still accepts the keys it was given. The garage role
+# installs the CLI.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+key=$1
+shift
+secret() { awk -v name="vault_garage_${key}_$1" '$1 == name {print $2}' "$TARGET_STATE/secrets"; }
+AWS_ACCESS_KEY_ID=$(secret key_id)
+AWS_SECRET_ACCESS_KEY=$(secret secret_key)
+if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+  echo "No Garage key named $key in the secrets" >&2
+  exit 1
+fi
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+export AWS_ENDPOINT_URL=http://10.77.0.10:3900 AWS_DEFAULT_REGION=garage
+
+# Garage's error messages can name the key's ID. Only stderr is filtered: stdout
+# can be an object.
+{ ~/.local/bin/aws "$@" 2>&1 >&3 | hide_secrets >&2; } 3>&1
