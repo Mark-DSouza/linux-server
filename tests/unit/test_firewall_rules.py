@@ -50,3 +50,15 @@ def test_a_new_home_network_moves_the_lan_rules(renderer):
     rules = renderer.ufw_rules(lan_subnet="10.1.2.0/24")
     assert rules["base"] == ["allow from 10.1.2.0/24 to any port 22 proto tcp comment 'base: SSH from LAN'"]
     assert rules["incus"][0] == "allow from 10.1.2.0/24 to any port 8443 proto tcp comment 'incus: API/UI from LAN'"
+
+
+@pytest.mark.parametrize("settings", [
+    pytest.param({}, id="the real settings"),
+    pytest.param({"lan_subnet": "10.1.2.0/24", "tailscale_interface": "ts9"}, id="other networks"),
+    pytest.param({"tailscale_ufw_ports": [22, "3900"], "incus_https_port": 9443}, id="other ports"),
+    pytest.param({"tailscale_ufw_ports": []}, id="no Tailscale ports"),
+])
+def test_verify_expects_the_rules_that_the_roles_declare(renderer, settings):
+    """verify.yml has a list of its own (declared_ufw_rules): change it together with a role's."""
+    declared = [rule for rules in renderer.ufw_rules(**settings).values() for rule in rules]
+    assert sorted(renderer.ufw_rules_in_verify(**settings)) == sorted(declared)

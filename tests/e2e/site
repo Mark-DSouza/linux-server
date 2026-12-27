@@ -73,9 +73,16 @@ if output=$(root_by_password 2>&1) || [[ $output != *"Permission denied"* ]]; th
 fi
 echo "ok: root is refused with the right password again"
 
-echo "--- Broken: a ufw rule that no role declares"
+echo "--- Broken: ufw rules that no role declares, one left by a role and one added by hand"
+sudo ufw allow 8098/tcp comment 'base: no longer declared'
 sudo ufw allow 8099/tcp
 verify_fails check_ufw_rules_all_declared
+for rule in "allow 8098/tcp comment 'base: no longer declared'" "allow 8099/tcp"; do
+  grep -qF "$rule" "$TARGET_STATE/verify.log" || fail "verify doesn't name the rule: $rule"
+done
+if grep -qF "base: SSH from LAN" "$TARGET_STATE/verify.log"; then fail "verify also names a declared rule"; fi
+echo "ok: verify names both rules, and no others"
+sudo ufw delete allow 8098/tcp
 sudo ufw delete allow 8099/tcp
 
 echo "--- Broken: Garage is stopped"

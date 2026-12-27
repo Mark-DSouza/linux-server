@@ -2,10 +2,11 @@
 
 It builds a throwaway copy of the project in which each role keeps its real
 defaults, vars and templates, but its tasks are replaced: they only print
-its templates and the rules it passes to ufw_rules. The plays, hosts and
-settings are the real ones, except that the Vault secrets are made up. It all
-happens in the control node's memory: no host is contacted, so there are no
-facts and no results of earlier tasks.
+its templates and the rules it passes to ufw_rules. A last play prints the
+rules that verify.yml expects. The plays, hosts and settings are the real
+ones, except that the Vault secrets are made up. It all happens in the
+control node's memory: no host is contacted, so there are no facts and no
+results of earlier tasks.
 """
 
 import json
@@ -63,6 +64,17 @@ def included_role(task):
     return None
 
 
+def rules_in_verify():
+    """A play that prints the ufw rules verify.yml expects, from the settings of its own play."""
+    [play] = [play for play in yaml.safe_load((REPO / "verify.yml").read_text()) if play["name"] == "Verify: firewall"]
+    return {
+        "hosts": play["hosts"],
+        "gather_facts": False,
+        "vars": play["vars"],
+        "tasks": [{"name": "Rules in verify", "ansible.builtin.debug": {"msg": "{{ declared_ufw_rules }}"}}],
+    }
+
+
 def role_name(entry):
     return entry if isinstance(entry, str) else entry.get("role") or entry["name"]
 
@@ -90,6 +102,10 @@ class Renderer:
         prefix = "Rules of "
         return {name.removeprefix(prefix): r.get("msg", []) for name, r in results.items() if name.startswith(prefix)}
 
+    def ufw_rules_in_verify(self, **settings):
+        """The rules that verify.yml takes for declared, with some settings changed."""
+        return (self._run(settings) if settings else self.results)["Rules in verify"]["msg"]
+
     def _build(self):
         roles = sorted(p.name for p in (REPO / "roles").iterdir() if p.is_dir())
 
@@ -108,7 +124,7 @@ class Renderer:
                     (self.root / "roles" / role).mkdir(parents=True, exist_ok=True)
                     (self.root / "roles" / role / part.name).symlink_to(part)
             self._write(f"roles/{role}/tasks/main.yml", self._tasks(role))
-        self._write("site.yml", self._plays(roles))
+        self._write("site.yml", [*self._plays(roles), rules_in_verify()])
 
     def _write(self, path, content):
         path = self.root / path

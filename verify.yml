@@ -118,6 +118,26 @@
   gather_facts: false
   tags: [base, firewall]
   ignore_errors: true
+  vars:
+    # Every rule that the roles declare (roles/*/tasks/firewall.yml), as `ufw show
+    # added` prints it. A list of its own, so that a mistake in a role shows up.
+    # tests/unit/test_firewall_rules.py fails if the two differ.
+    declared_ufw_rules: "{{ base_and_incus_ufw_rules + tailscale_ufw_rules }}"
+    base_and_incus_ufw_rules:
+      - "allow from {{ lan_subnet }} to any port 22 proto tcp comment 'base: SSH from LAN'"
+      - "allow from {{ lan_subnet }} to any port {{ incus_https_port | default(8443) }} proto tcp comment 'incus: API/UI from LAN'"
+      - "allow in on incusbr0 to any port 67 proto udp comment 'incus: DHCP on incusbr0'"
+      - "allow in on incusbr0 to any port 53 proto udp comment 'incus: DNS on incusbr0'"
+      - "allow in on incusbr0 to any port 53 proto tcp comment 'incus: DNS on incusbr0'"
+      - "route allow in on incusbr0 comment 'incus: instances egress'"
+    tailscale_ufw_rules: >-
+      {%- set names = {'22': 'SSH', '8443': 'Incus API/UI'} -%}
+      {%- set rules = ['route allow in on ' ~ tailscale_interface ~ " out on incusbr0 comment 'tailscale: to Incus instances'"] -%}
+      {%- for port in tailscale_ufw_ports | map('string') -%}
+        {%- set _ = rules.append('allow in on ' ~ tailscale_interface ~ ' to any port ' ~ port ~ ' proto tcp'
+              ~ " comment 'tailscale: " ~ names.get(port, 'Port ' ~ port) ~ "'") -%}
+      {%- endfor -%}
+      {{ rules }}
   tasks:
     - name: "firewall: ufw is active and denies incoming by default"
       ansible.builtin.command: ufw status verbose
@@ -145,17 +165,23 @@
         quiet: true
       register: check_ufw_ssh_lan_and_tailscale_only
 
-    # Rules are declarative: each one carries its role's comment prefix, so a
-    # rule nobody declares (left over, or added by hand) shows up here.
+    # A rule left over from an older version, or added by hand, shows up here: the
+    # output is the rules that no role declares. A declared rule that is missing
+    # doesn't: other checks need it, and with --tags a layer may not be there yet.
     - name: "firewall: every ufw rule is declared by a role"
-      ansible.builtin.command: ufw show added
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rules=$(ufw show added | sed -n 's/^ufw //p')
+          # grep ends with 1 if it prints nothing.
+          grep -vxF --file=- <(printf '%s\n' "$rules") || [ $? -eq 1 ]
+        stdin: "{{ declared_ufw_rules | join('\n') }}"
+        executable: /bin/bash
       register: check_ufw_rules_all_declared
       changed_when: false
       failed_when: >-
-        check_ufw_rules_all_declared.stdout_lines
-        | select('match', '^ufw ')
-        | reject('search', " comment '(base|incus|tailscale): [^']*'$")
-        | list | length > 0
+        check_ufw_rules_all_declared.rc != 0 or
+        check_ufw_rules_all_declared.stdout | length > 0
 
 - name: "Verify: tailscale"
   hosts: homeserver
