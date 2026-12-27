@@ -22,11 +22,47 @@ concurrency:
 # the same comment in ci-ok's `needs`. Leave the comments in place: they keep
 # jobs added on different branches from conflicting.
 jobs:
+  static:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All commits, for the secret scan.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/test-tools
+      - run: tests/check static
+
+  # --- unit (#15)
+  unit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-tools
+      - run: tests/check unit
+
+  # --- base (#16)
+  base:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-target
+        with:
+          test: tests/integration/base
+
+  # --- lockout (#17)
+
+  # --- tailscale (#18)
+
+  # --- incus (#19)
   incus:
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -37,14 +73,40 @@ jobs:
         with:
           test: tests/integration/incus
 
-  temp:
+  # --- garage (#20)
+
+  # --- database (#21)
+
+  # --- backup (#22)
+
+  # --- e2e (#23)
+
+  # --- upgrade (#24)
+
+  # The one check to look at: red unless every other job succeeded.
+  ci-ok:
+    if: always()
+    needs:
+      - static
+      # --- unit
+      - unit
+      # --- base
+      - base
+      # --- lockout
+      # --- tailscale
+      # --- incus
+      - incus
+      # --- garage
+      # --- database
+      # --- backup
+      # --- e2e
+      # --- upgrade
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/test-target
-        with:
-          test: tests/integration/temp-above-incus
-
+      - run: tests/ci-ok <<<"$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
