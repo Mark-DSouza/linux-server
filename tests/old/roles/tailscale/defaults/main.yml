@@ -1,3 +1,0 @@
-# Tailscale's official apt repository (Ubuntu doesn't package Tailscale).
-tailscale_apt_keyring: /usr/share/keyrings/tailscale-archive-keyring.gpg
-tailscale_apt_base: https://pkgs.tailscale.com/stable/ubuntu

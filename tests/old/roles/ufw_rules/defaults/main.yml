@@ -1,9 +1,0 @@
-# Set by the caller: the owner (the comment prefix "<owner>: ") and its rules,
-# in `ufw show added` form without the leading "ufw".
-ufw_rules_owner: ""
-ufw_rules: []
-
-# Safety net while stale rules are deleted: ufw is disabled after this long
-# unless a new SSH connection from the control node works first.
-ufw_rules_rollback_unit: homeserver-ufw-rollback
-ufw_rules_rollback_after: 10min
