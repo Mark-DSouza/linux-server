@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Run as root by tests/target/diagnose.
 set -x
+# What a hanging test is waiting for, usually apt.
+ps -eo pid,etime,stat,args --forest | grep -v ' \[' | cut -c1-200
+fuser --verbose /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock
+ls -l --time-style=full-iso /var/cache/apt/archives/partial
+ss -tnp state established
+tail --lines=50 /var/log/apt/history.log
+systemctl list-timers --no-pager 'apt-*'
 systemctl --failed --no-pager
 systemctl status --no-pager --lines=5 ssh ufw systemd-logind unattended-upgrades \
   apt-daily-upgrade.timer systemd-zram-setup@zram0
