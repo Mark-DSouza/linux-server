@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Run the checks that need no server: tests/check [group | group/name]...
+# With no arguments it runs everything. Works the same in WSL and in CI.
+#
+# A check is an executable tests/checks/<group>/<name>. It runs from the repo
+# root with the pinned tools on PATH, and fails by exiting non-zero. Checks run
+# at the same time, so they must not write to the repo or depend on each other.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+checks=()
+for want in "${@:-}"; do
+  if [ -z "$want" ]; then
+    found=(tests/checks/*/*)
+  else
+    found=(tests/checks/"$want"/* tests/checks/"$want")
+  fi
+  matched=
+  for path in "${found[@]}"; do
+    [ -f "$path" ] || continue
+    if [ ! -x "$path" ]; then
+      echo "$path is not executable" >&2
+      exit 2
+    fi
+    checks+=("$path")
+    matched=yes
+  done
+  if [ -z "$matched" ]; then
+    echo "No checks match '$want'. There are:" >&2
+    (cd tests/checks && printf '  %s\n' */*) >&2
+    exit 2
+  fi
+done
+
+bin=$(tests/setup)
+export PATH="$bin:$PATH"
+
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+# ansible.cfg points at the real Vault password. No check may need it.
+export ANSIBLE_VAULT_PASSWORD_FILE="$logs/vault_pass"
+echo not-the-real-password >"$ANSIBLE_VAULT_PASSWORD_FILE"
+
+pids=()
+for i in "${!checks[@]}"; do
+  (
+    start=$SECONDS
+    status=0
+    "${checks[$i]}" >"$logs/$i" 2>&1 || status=$?
+    echo $((SECONDS - start)) >"$logs/$i.seconds"
+    exit "$status"
+  ) &
+  pids+=($!)
+done
+
+failed=0
+for i in "${!checks[@]}"; do
+  name=${checks[$i]#tests/checks/}
+  if wait "${pids[$i]}"; then
+    echo "ok     $name ($(cat "$logs/$i.seconds")s)"
+  else
+    failed=1
+    echo "FAILED $name"
+    sed 's/^/    /' "$logs/$i"
+  fi
+done
+exit "$failed"

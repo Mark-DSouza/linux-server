@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The checks themselves work: each fails on a deliberate bad example.
+set -euo pipefail
+pytest -q --tb=short -p no:cacheprovider tests/static
