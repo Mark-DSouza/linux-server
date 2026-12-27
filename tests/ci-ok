@@ -1,14 +1,39 @@
 #!/usr/bin/env bash
 # Print each job's result from GitHub's `needs` object (JSON on stdin), and
-# fail unless there is at least one job and every one succeeded.
+# fail unless there is at least one job and every one succeeded. The upgrade job
+# also has to say whether it tested the upgrade or skipped it, and a skip counts
+# only if this script finds too that there is no version to start from yet.
 set -euo pipefail
-jq -re 'to_entries[] | "\(.key): \(.value.result)"' | {
+
+skip_is_right() {
+  local start
+  start=$("$(dirname "$0")/starting-version") && grep -qx outcome=skip <<<"$start"
+}
+
+jq -re 'to_entries[] | "\(.key) \(.value.result) \(.value.outputs.outcome // "")"' | {
   jobs=0
   bad=0
-  while read -r line; do
-    echo "$line"
+  while read -r job result outcome; do
+    ok=true
+    [ "$result" = success ] || ok=false
+    if [ "$job" = upgrade ] && [ "$result" = success ]; then
+      case $outcome in
+        test) ;;
+        skip)
+          if skip_is_right; then
+            result="skipped, because the starting version has no CI support yet"
+          else
+            result="skipped, although it has a starting version (or that isn't certain)"
+            ok=false
+          fi ;;
+        *)
+          result="success, but it doesn't say whether it tested anything"
+          ok=false ;;
+      esac
+    fi
+    echo "$job: $result"
     jobs=$((jobs + 1))
-    [[ $line == *": success" ]] || bad=$((bad + 1))
+    $ok || bad=$((bad + 1))
   done
   echo "$jobs jobs, $bad not successful"
   [ "$jobs" -gt 0 ] && [ "$bad" -eq 0 ]

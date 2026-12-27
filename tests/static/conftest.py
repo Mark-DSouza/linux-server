@@ -39,7 +39,7 @@ def fake(tmp_path):
 
 @pytest.fixture
 def repo(tmp_path):
-    """An empty Git repo; repo(path, text) commits a file to it."""
+    """An empty Git repo; repo(path, text) commits a file to it, and repo.git(...) runs Git in it."""
     git_env = os.environ | {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -47,7 +47,8 @@ def repo(tmp_path):
     }
 
     def git(*args):
-        subprocess.run(["git", *args], cwd=tmp_path, env=git_env, check=True, capture_output=True)
+        done = subprocess.run(["git", *args], cwd=tmp_path, env=git_env, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
 
     def commit(path, text):
         file = tmp_path / path
@@ -57,4 +58,5 @@ def repo(tmp_path):
         git("commit", "-m", f"change {path}")
 
     git("init", "-b", "main")
+    commit.git = git
     return commit

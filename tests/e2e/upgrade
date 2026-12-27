@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# An update of the server, as it really happens: the previous version is applied to
+# a throwaway server, data is written, and this version is applied on top. A further
+# run changes nothing, the rows, objects and backups from before are still there, a
+# new backup succeeds, and verify accepts the result. tests/starting-version says
+# which version is the previous one.
+#
+# The previous version only applies its own site.yml. Everything else is this
+# version's: the test target and its secrets, verify.yml and the list of its checks.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "FAILED: $*"; exit 1; }
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
+  echo "ok: $1"
+}
+s3() { tests/target/s3 "$@"; }
+in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
+# The labels in the repository, oldest first.
+backups() {
+  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
+}
+rows() { tests/target/psql app -c "select count(*), sum(n) from upgrade_test"; }
+
+start=$(tests/starting-version)
+grep -qx outcome=test <<<"$start" || fail "There is no version to start from"
+commit=$(sed -n 's/^commit=//p' <<<"$start")
+previous=$TARGET_STATE/previous
+git worktree add --quiet --detach "$previous" "$commit"
+cp inventory/group_vars/all/vault.yml "$previous/inventory/group_vars/all/vault.yml"
+
+echo "--- The previous version: $(git log -1 --format='%h %s' "$commit")"
+tests/target/packaged-incus-client
+"$previous/tests/target/apply" all || fail "The previous version doesn't apply to a clean server, so there is nothing to upgrade"
+
+echo "--- Data from before the upgrade"
+tests/target/psql app -c "create table upgrade_test (n integer primary key)" \
+  -c "insert into upgrade_test select generate_series(1, 1000)"
+expect "the rows are written" "1000|500500" "$(rows)"
+
+# The large object is stored in blocks, the small one in Garage's metadata database.
+large=s3://general/upgrade-test/large
+small=s3://pgbackrest/upgrade-test/small
+files=$TARGET_STATE/objects
+mkdir "$files"
+head -c 20M /dev/urandom >"$files/large"
+head -c 1K /dev/urandom >"$files/small"
+s3 wsl s3 cp --no-progress "$files/large" "$large"
+s3 pgbackrest s3 cp --no-progress "$files/small" "$small"
+stored=$(cd "$files" && sha256sum large small)
+rm -r "$files"
+
+# A differential backup on top of the role's first full one. Not the nightly
+# service: on its day for full backups, a third one would expire the first.
+in_db runuser -u postgres -- pgbackrest --stanza=main --type="diff" backup
+before=$(backups)
+expect "there are two backups" 2 "$(wc -l <<<"$before")"
+
+echo "--- The upgrade to $(git log -1 --format='%h %s')"
+tests/target/apply --twice all
+echo "The upgrade changed:"
+awk -F'\t' '$1 == "changed" {print "  " $2 ": " $4}' "$TARGET_STATE/apply.tsv"
+
+expect "the rows are still there" "1000|500500" "$(rows)"
+mkdir "$files"
+s3 wsl s3 cp --no-progress "$large" "$files/large"
+s3 pgbackrest s3 cp --no-progress "$small" "$files/small"
+(cd "$files" && sha256sum --check <<<"$stored") || fail "An object changed in the upgrade"
+echo "ok: the objects are still there"
+expect "the backups are still listed" "$before" "$(backups | head -n 2)"
+
+# The nightly backup, as the timer starts it.
+count=$(backups | wc -l)
+in_db systemctl start pgbackrest-backup.service
+after=$(backups)
+expect "the nightly backup service made a new backup" $((count + 1)) "$(wc -l <<<"$after")"
+expect "the earlier backups are still listed after it" "$before" "$(head -n 2 <<<"$after")"
+
+tests/target/verify all

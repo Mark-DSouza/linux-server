@@ -132,7 +132,7 @@ Run them after committing and before pushing (the secret scan reads commits). Th
 
 ### In CI
 
-GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded. It doesn't block merging.
+GitHub Actions runs everything on every push, every Monday on `main` (to notice when a package or image from outside breaks a rebuild), and by hand (Actions → CI → Run workflow). **`ci-ok` is the check to look at:** it's green only if every other job succeeded (one skip is allowed, see `upgrade`). It doesn't block merging.
 
 | Job | What it shows |
 |---|---|
@@ -145,12 +145,13 @@ GitHub Actions runs everything on every push, every Monday on `main` (to notice 
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
 | `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
+| `upgrade` | The previous version is applied, then this one on top, as on the laptop. Rows, objects and backups from before are still there. It starts from `main`, and on `main` from its previous commit. If that has no CI yet, the job skips the test and says so; `ci-ok` accepts a skip only after checking that itself. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
 ### When a run fails
 
-1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
 2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
 3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
 4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
