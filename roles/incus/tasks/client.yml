@@ -7,6 +7,7 @@
   ansible.builtin.command: "{{ incus_client_bin }} --version"
   register: incus_client_installed
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Build the WSL incus client {{ incus_client_version }} with Go
@@ -29,6 +30,7 @@
   ansible.builtin.command: "{{ incus_client_bin }} remote list -f json"
   register: incus_client_remotes
   changed_when: false
+  check_mode: false
 
 - name: Point the {{ incus_remote }} remote at {{ ansible_host }}
   delegate_to: localhost
@@ -46,6 +48,7 @@
   ansible.builtin.command: "{{ incus_client_bin }} query {{ incus_remote }}:/1.0"
   register: incus_client_query
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Connect the WSL client to the server
@@ -60,6 +63,7 @@
       ansible.builtin.command: "{{ incus_client_bin }} remote get-default"
       register: incus_client_default_before
       changed_when: false
+      check_mode: false
       when: incus_remote in (incus_client_remotes.stdout | from_json)
 
     - name: Make local the default remote while {{ incus_remote }} is replaced
@@ -98,6 +102,7 @@
   ansible.builtin.command: "{{ incus_client_bin }} remote get-default"
   register: incus_client_default
   changed_when: false
+  check_mode: false
 
 - name: Make {{ incus_remote }} the WSL client's default remote
   delegate_to: localhost

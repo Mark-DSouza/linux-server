@@ -11,6 +11,7 @@
     owner: root
     group: root
     mode: "0600"
+  diff: false
 
 - name: Set up Ethernet as optional DHCP
   ansible.builtin.template:

@@ -15,6 +15,7 @@
       ansible.builtin.uri:
         url: "{{ garage_admin_url }}/v2/ListBuckets"
       register: garage_bucket_list
+      check_mode: false
       no_log: true
 
     - name: Create missing buckets
@@ -32,6 +33,7 @@
       ansible.builtin.uri:
         url: "{{ garage_admin_url }}/v2/ListBuckets"
       register: garage_bucket_list
+      check_mode: false
       no_log: true
 
     - name: Read each key
@@ -40,6 +42,7 @@
         status_code: [200, 400, 404]
       loop: "{{ garage_keys }}"
       register: garage_key_read
+      check_mode: false
       no_log: true
 
     # Garage can't change a key's secret, and it keeps a tombstone for a
@@ -95,8 +98,11 @@
     - name: Read each key's bucket permissions
       ansible.builtin.uri:
         url: "{{ garage_admin_url }}/v2/GetKeyInfo?id={{ item.id | urlencode }}"
+        # In a dry run a new key isn't there yet: it has no permissions.
+        status_code: "{{ ansible_check_mode | ternary([200, 400, 404], [200]) }}"
       loop: "{{ garage_keys }}"
       register: garage_key_perms
+      check_mode: false
       no_log: true
 
     - name: Work out the permission changes
@@ -107,9 +113,13 @@
           {%- for b in garage_bucket_list.json -%}
             {%- for alias in b.globalAliases -%}{%- set _ = ids.update({alias: b.id}) -%}{%- endfor -%}
           {%- endfor -%}
+          {#- In a dry run a new bucket has no ID yet: its name will do. -#}
+          {%- if ansible_check_mode -%}
+            {%- for name in garage_buckets if name not in ids -%}{%- set _ = ids.update({name: name}) -%}{%- endfor -%}
+          {%- endif -%}
           {%- for r in garage_key_perms.results -%}
             {%- set have = {} -%}
-            {%- for b in r.json.buckets -%}{%- set _ = have.update({b.id: b.permissions}) -%}{%- endfor -%}
+            {%- for b in (r.json.buckets if r.status == 200 else []) -%}{%- set _ = have.update({b.id: b.permissions}) -%}{%- endfor -%}
             {%- set want = {} -%}
             {%- for name, perms in r.item.buckets.items() -%}{%- set _ = want.update({ids[name]: perms}) -%}{%- endfor -%}
             {%- for id in (have.keys() | list + want.keys() | list) | unique -%}
@@ -158,6 +168,7 @@
       ansible.builtin.uri:
         url: "{{ garage_admin_url }}/v2/ListKeys"
       register: garage_key_list
+      check_mode: false
       no_log: true
 
     - name: Delete old keys of managed names

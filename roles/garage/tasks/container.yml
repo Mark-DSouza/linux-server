@@ -5,6 +5,7 @@
   ansible.builtin.command: incus storage volume show {{ garage_pool }} {{ garage_volume }}
   register: garage_volume_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ garage_volume }} storage volume
@@ -16,6 +17,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
   register: garage_instance_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ garage_instance }} container from {{ garage_image }}
@@ -31,6 +33,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ garage_instance }}
   register: garage_instance_now
   changed_when: false
+  check_mode: false
 
 - name: Set the memory limit, autostart and nesting
   vars:
@@ -63,10 +66,12 @@
     data != {'type': 'disk', 'pool': garage_pool, 'source': garage_volume, 'path': '/var/lib/garage'}
   changed_when: true
 
+# A command that ran has `cmd` in its result, and so has one that a dry run left
+# out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
 - name: Restart the container for its new settings
   ansible.builtin.command: incus restart {{ garage_instance }}
   when:
-    - garage_eth0_changed is changed or garage_config_changed is changed
+    - ([garage_eth0_changed] + garage_config_changed.results) | selectattr('cmd', 'defined') | list | length > 0
     - (garage_instance_now.stdout | from_json).status == 'Running'
   changed_when: true
 

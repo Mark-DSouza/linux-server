@@ -74,6 +74,7 @@
         group: garage
         mode: "0640"
       diff: false
+      register: garage_toml
       notify: Restart garage
 
     - name: Install the garage service
@@ -101,6 +102,28 @@
     url: "{{ garage_admin_url }}/health"
     status_code: 200
   register: garage_health
+  check_mode: false
   until: garage_health.status == 200
   retries: 30
   delay: 2
+
+# With a new admin token in Vault, the running Garage only knows the old one until
+# a real run restarts it. A dry run then can't read its buckets and keys.
+- name: Check that Garage already takes the admin token (dry run only)
+  delegate_to: "{{ garage_instance }}"
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/ListBuckets"
+    headers:
+      Authorization: "Bearer {{ vault_garage_admin_token }}"
+    status_code: [200, 403]
+  register: garage_token_check
+  check_mode: false
+  no_log: true
+  when: ansible_check_mode and garage_toml is changed
+
+- name: Say that the buckets and keys can't be compared (dry run only)
+  ansible.builtin.debug:
+    msg: >-
+      The admin token is new, and Garage only takes it after a real run. So this dry
+      run leaves out what would change in the buckets, keys and permissions.
+  when: garage_token_check.status | default(200) == 403

@@ -2,6 +2,7 @@
   ansible.builtin.command: incus storage volume show {{ db_storage_pool }} {{ db_data_volume }}
   register: db_volume_show
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Create the {{ db_data_volume }} storage volume
@@ -13,6 +14,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ db_instance }}
   register: db_instance_query
   changed_when: false
+  check_mode: false
   failed_when: false
 
 # security.nesting: Ubuntu 26.04's systemd starts its services in their own
@@ -33,6 +35,7 @@
   ansible.builtin.command: incus query /1.0/instances/{{ db_instance }}
   register: db_instance_query
   changed_when: false
+  check_mode: false
 
 - name: Set the {{ db_instance }} container's config
   vars:
@@ -66,10 +69,12 @@
   when: "'pgdata' not in db_devices"
   changed_when: true
 
+# A command that ran has `cmd` in its result, and so has one that a dry run left
+# out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
 - name: Restart {{ db_instance }} for its new address or config
   ansible.builtin.command: incus restart {{ db_instance }}
   when:
-    - db_address_set is changed or db_config_set is changed
+    - ([db_address_set] + db_config_set.results) | selectattr('cmd', 'defined') | list | length > 0
     - (db_instance_query.stdout | from_json).status == 'Running'
   changed_when: true
   timeout: 600

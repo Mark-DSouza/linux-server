@@ -9,6 +9,7 @@
   ansible.builtin.command: "{{ db_client_bin }} --version"
   register: db_client_installed
   changed_when: false
+  check_mode: false
   failed_when: false
 
 - name: Install a portable psql {{ db_client_version }} in WSL
@@ -23,16 +24,17 @@
         state: directory
       register: db_client_tmp
 
+    # A dry run doesn't make the directory, and then leaves these commands out too.
     - name: Download the client packages
       ansible.builtin.command:
         argv: [apt-get, download, "postgresql-client-{{ db_client_version }}", libpq5]
-        chdir: "{{ db_client_tmp.path }}"
+        chdir: "{{ db_client_tmp.path | default('/') }}"
       changed_when: true
 
     - name: Unpack the client packages
       ansible.builtin.shell: >-
         rm -rf {{ db_client_root | quote }} && mkdir -p {{ db_client_root | quote }} &&
-        for deb in {{ db_client_tmp.path | quote }}/*.deb; do
+        for deb in {{ db_client_tmp.path | default('/nonexistent') | quote }}/*.deb; do
         dpkg-deb -x "$deb" {{ db_client_root | quote }}; done
       changed_when: true
 

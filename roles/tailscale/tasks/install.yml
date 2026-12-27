@@ -1,6 +1,24 @@
+# A dry run doesn't download the key, so it would report a change every time.
+# With the checksum it can compare.
+- name: Read the checksum of Tailscale's apt signing key (dry run only)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import hashlib, sys, urllib.request
+        with urllib.request.urlopen(sys.argv[1], timeout=60) as key:
+            print(hashlib.sha256(key.read()).hexdigest())
+      - "{{ tailscale_apt_key_url }}"
+  register: tailscale_apt_key_sha256
+  changed_when: false
+  check_mode: false
+  when: ansible_check_mode
+
 - name: Add Tailscale's apt signing key
   ansible.builtin.get_url:
-    url: "{{ tailscale_apt_base }}/{{ ansible_facts['distribution_release'] }}.noarmor.gpg"
+    url: "{{ tailscale_apt_key_url }}"
+    checksum: "{{ ansible_check_mode | ternary('sha256:' ~ tailscale_apt_key_sha256.stdout | default(''), omit) }}"
     dest: "{{ tailscale_apt_keyring }}"
     owner: root
     group: root

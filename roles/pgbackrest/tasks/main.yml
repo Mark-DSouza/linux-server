@@ -30,6 +30,7 @@
   ansible.builtin.command: psql -XAtc 'show data_directory'
   register: pgbackrest_pg_data_query
   changed_when: false
+  check_mode: false
 
 - name: Remember the data directory
   ansible.builtin.set_fact:
@@ -81,6 +82,7 @@
   ansible.builtin.command: pgbackrest --stanza={{ pgbackrest_stanza }} --output=json info
   register: pgbackrest_info
   changed_when: false
+  check_mode: false
 
 # Status codes: 1 missing stanza path, 3 missing stanza data. stanza-create
 # would also accept an existing, matching stanza, but skipping it keeps the

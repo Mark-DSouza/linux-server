@@ -12,6 +12,7 @@
   ansible.builtin.command: ufw show added
   register: ufw_rules_added
   changed_when: false
+  check_mode: false
 
 - name: Add the declared ufw rules ({{ ufw_rules_owner }})
   ansible.builtin.command: "ufw {{ item }}"
@@ -22,6 +23,7 @@
   ansible.builtin.command: ufw show added
   register: ufw_rules_added
   changed_when: false
+  check_mode: false
 
 - name: Find stale rules ({{ ufw_rules_owner }})
   ansible.builtin.set_fact:
@@ -42,6 +44,7 @@
         executable: python3
       register: ufw_rules_session
       changed_when: false
+      check_mode: false
 
     - name: Keep stale rules that let an open SSH session in, or may
       ansible.builtin.debug:

@@ -49,6 +49,7 @@
     name: postgresql@{{ db_pg_version }}-main
     state: reloaded
   when:
+    - not ansible_check_mode
     - db_config_check.rc | default(1) == 0
     - db_config_check is not failed
     - db_settings_to_apply.rc | default(1) == 0
@@ -66,6 +67,14 @@
     - db_settings_to_apply.rc | default(1) == 0
     - db_settings_to_apply is not failed
     - db_settings_to_apply.stdout_lines | select('match', 'restart[|]') | list | length > 0
+  listen: apply postgresql settings
+
+# A dry run doesn't write the new settings, so it can't ask Postgres about them.
+- name: Reload PostgreSQL, or restart it if a changed setting needs that (dry run only)
+  ansible.builtin.debug:
+    msg: A dry run can't tell which. A changed setting with `context` postmaster in pg_settings needs a restart.
+  changed_when: true
+  when: ansible_check_mode
   listen: apply postgresql settings
 
 - name: Wait for PostgreSQL to accept connections
