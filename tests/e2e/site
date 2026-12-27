@@ -77,12 +77,16 @@ verify_fails check_ufw_rules_all_declared
 sudo ufw delete allow 8099/tcp
 
 echo "--- Broken: Garage is stopped"
+# pgBackRest keeps trying for 2 minutes per command, 6 in all. The outcome is the
+# same after 10 seconds.
+in_instance db sh -c 'mkdir -p /etc/pgbackrest/conf.d && printf "[global]\nio-timeout=5\n" >/etc/pgbackrest/conf.d/test.conf'
 in_instance garage systemctl stop garage
 # The service, everything that uses S3, and the backups, which are stored there.
 verify_fails check_garage_service check_garage_buckets check_garage_s3_round_trip check_garage_pgbackrest_key \
   check_garage_s3_from_incus_network check_pgbackrest_archiving_healthy check_pgbackrest_backup_in_garage \
   check_pgbackrest_point_in_time_restore
 in_instance garage systemctl start garage
+in_instance db rm /etc/pgbackrest/conf.d/test.conf
 
 echo "--- Broken: the nightly backup timer is disabled"
 in_instance db systemctl disable --now pgbackrest-backup.timer
