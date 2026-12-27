@@ -1,35 +1,16 @@
 #!/usr/bin/env bash
-# TEMPORARY: figures and shared pieces for the layers above Incus.
+# TEMPORARY: is the drop-in what keeps the upgrade from running?
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
-set +e
-t() { local s=$SECONDS; "$@"; echo "### rc=$? $((SECONDS - s))s: $*"; }
-(while sleep 1; do df --output=avail -m / | tail -1; done >/tmp/avail) &
-lowest() { echo "### lowest free so far: $(sort -n /tmp/avail | head -1) MB"; }
-incus=~/.local/bin/incus
-
-t tests/target/packaged-incus-client
-t tests/target/apply base,incus
-file $incus; grep -c 'Build the WSL' "$TARGET_STATE/apply.log"; grep Build "$TARGET_STATE/apply.tsv"
-tests/target/space; lowest
-t $incus launch images:ubuntu/26.04 homeserver:nested -c security.nesting=true
-sleep 10
-t tests/target/diagnose
-t $incus delete --force homeserver:nested
-t tests/target/apply garage
-t tests/target/verify garage
-tests/target/space; lowest
-t $incus delete --force homeserver:garage
-t tests/target/apply garage
-t tests/target/verify garage
-
-printf 'Package: libpq5 postgresql-client-18\nPin: release o=Ubuntu\nPin-Priority: 1001\n' | sudo tee /etc/apt/preferences.d/ci-psql
-t tests/target/apply database
-tests/target/space; lowest
-t tests/target/verify database
-tests/target/space; lowest
-t $incus delete --force homeserver:db
-t tests/target/apply database
-t tests/target/verify database
-tests/target/space; lowest
-$incus storage volume list homeserver:default
+tests/integration/base
+stat -c '%y %n' /var/lib/systemd/timers/* || true
+systemctl list-timers --no-pager 'apt-*'
+sudo journalctl --no-pager -u apt-daily-upgrade.service -u apt-daily-upgrade.timer
+upgrades() { sudo find /var/log/unattended-upgrades /var/log/apt -type f -printf '%p %T@ %s\n' | sort; }
+sudo rm -r /etc/systemd/system/apt-daily-upgrade.service.d
+sudo systemctl daemon-reload
+before=$(upgrades)
+sudo systemctl start --no-block apt-daily-upgrade.service
+sleep 30
+systemctl status --no-pager apt-daily-upgrade.service || true
+if [ "$(upgrades)" = "$before" ]; then echo "### without the drop-in: NOTHING RAN"; else echo "### without the drop-in: a real upgrade runs"; upgrades; fi
