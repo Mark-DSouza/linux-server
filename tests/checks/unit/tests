@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The lockout logic, the rendered templates and the declared firewall rules:
+# every test file in tests/unit, some at the same time.
+set -euo pipefail
+printf '%s\0' tests/unit/test_*.py | xargs -0 -n 1 -P 4 pytest -q --tb=short -p no:cacheprovider
