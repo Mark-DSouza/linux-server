@@ -21,6 +21,10 @@ tailscale_advertise_routes: ["{{ incus_bridge_subnet }}"]
 # WSL. WSL routes through the Windows client, so this is tailscale.exe.
 tailscale_local_cli: "/mnt/c/Program Files/Tailscale/tailscale.exe"
 
+# Whether this is the laptop itself. Off only in CI, where a runner stands in
+# for it: the base role then skips the Wi-Fi power saving and netplan steps.
+laptop_hardware: true
+
 # Network interfaces (Wi-Fi in use now; Ethernet for when a cable is bought).
 wifi_interface: wlp2s0
 ethernet_interface: enp1s0

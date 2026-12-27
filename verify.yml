@@ -3,6 +3,8 @@
 # Each check is a named task; a failure names the capability that broke.
 # Register each check's result as check_<name> so the summary picks it up.
 # Checks observe behaviour from the outside wherever possible.
+# A check tagged laptop_hardware needs the laptop itself, so CI skips it. CI
+# also fails unless tests/target/skipped-checks lists it.
 
 - name: "Verify: access"
   hosts: homeserver
@@ -322,6 +324,7 @@
         check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
 
     - name: "host: Wi-Fi power saving is off"
+      tags: [laptop_hardware]
       ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
       register: check_wifi_power_save_off
       changed_when: false
@@ -330,12 +333,14 @@
         check_wifi_power_save_off.stdout | trim != 'Power save: off'
 
     - name: "host: Wi-Fi power saving is turned off again at every boot"
+      tags: [laptop_hardware]
       ansible.builtin.command: systemctl is-enabled homeserver-wifi-powersave-off.service
       register: check_wifi_power_save_at_boot
       changed_when: false
       failed_when: check_wifi_power_save_at_boot.stdout != 'enabled'
 
     - name: "host: network-online doesn't wait for the unplugged Ethernet port"
+      tags: [laptop_hardware]
       # Runs the exact commands the unit runs at boot (netplan's drop-in lists
       # the required interfaces), with a short timeout.
       ansible.builtin.shell: >-
@@ -349,6 +354,7 @@
       changed_when: false
 
     - name: "host: Ethernet is set up as optional DHCP"
+      tags: [laptop_hardware]
       ansible.builtin.command: netplan get ethernets.{{ ethernet_interface }}
       register: check_ethernet_optional_dhcp
       changed_when: false
@@ -374,6 +380,7 @@
       changed_when: false
 
     - name: "host: battery conservation mode matches battery_conservation_mode, now and at boot"
+      tags: [laptop_hardware]
       ansible.builtin.shell: >-
         set -o pipefail;
         dev=$(dirname /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode);
