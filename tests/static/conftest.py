@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 TESTS = Path(__file__).resolve().parents[1]
+# How a script of the test target knows that it is on a CI runner.
+CI = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 
 
 @pytest.fixture
@@ -19,6 +21,20 @@ def run(tmp_path):
         )
 
     return run
+
+
+@pytest.fixture
+def fake(tmp_path):
+    """Put a fake command first on PATH; fake(name, script) returns the environment for it."""
+
+    def fake(name, script):
+        path = tmp_path / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{script}\n")
+        path.chmod(0o755)
+        return {"PATH": f"{path.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)}
+
+    return fake
 
 
 @pytest.fixture

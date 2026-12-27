@@ -5,26 +5,9 @@ import re
 
 import pytest
 import yaml
-from conftest import TESTS
-
-CI = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
-
+from conftest import CI, TESTS
 
 # --- Only in CI
-
-@pytest.fixture
-def fake(tmp_path):
-    """Put a fake command first on PATH; fake(name, script) returns the environment for it."""
-
-    def fake(name, script):
-        path = tmp_path / "bin" / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(f"#!/bin/bash\n{script}\n")
-        path.chmod(0o755)
-        return {"PATH": f"{path.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)}
-
-    return fake
-
 
 @pytest.fixture
 def guard(run, fake, tmp_path):

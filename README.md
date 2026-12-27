@@ -129,6 +129,8 @@ The `base` job also makes runs fail on purpose: a setting changed before the fai
 
 The `lockout` job tests the protection against locking yourself out, from a client whose traffic really passes through ufw: a stale rule an open SSH session depends on is kept, other stale rules of the role are deleted, and when a new SSH login fails the rollback timer turns ufw off.
 
+The `garage` job also deletes the `garage` container and applies the role again: objects stored earlier must come back with the same checksums, using the same keys.
+
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
 - **Add or change a ufw rule:** update the list in `tests/unit/test_firewall_rules.py`.
