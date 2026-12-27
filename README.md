@@ -131,6 +131,8 @@ The `lockout` job tests the protection against locking yourself out, from a clie
 
 The `garage` job also deletes the `garage` container and applies the role again: objects stored earlier must come back with the same checksums, using the same keys.
 
+The `backup` job takes real backups into Garage and restores one to a point in time (`verify`'s own check), then deletes and rebuilds the `db` container: the earlier backups must still be listed, archiving must work, and the nightly backup service must add a new one. It also breaks the Postgres config on purpose: the run must fail without restarting Postgres.
+
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
 - **Add or change a ufw rule:** update the list in `tests/unit/test_firewall_rules.py`.
