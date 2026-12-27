@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, for every layer that has the db container.
+incus info db >/dev/null 2>&1 || exit 0
+set -x
+incus exec db -- pg_lsclusters
+incus exec db -- sh -c 'ls -ld /var/lib/postgresql/*/* /etc/postgresql/*/*'
+incus exec db -- sh -c 'tail -n +1 /etc/postgresql/*/main/conf.d/*.conf /etc/postgresql/*/main/pg_hba.conf'
+incus exec db -- systemctl status --no-pager --lines=30 'postgresql@*'
+# A failed "CREATE ROLE ... PASSWORD '...'" is logged with the password.
+incus exec db -- sh -c 'tail -n 100 /var/log/postgresql/*.log' | sed -E "s/(password) '.*/\1 HIDDEN/I"
+incus exec db -- runuser -u postgres -- psql -Xc '\du' -c '\l'
+# The control node's side.
+sudo -H -u runner /home/runner/.local/bin/psql --version
+apt-cache policy libpq5 postgresql-client-18
