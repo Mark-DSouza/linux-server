@@ -115,9 +115,17 @@ Run it after committing and before pushing (the secret scan reads commits). The 
 
 The static checks lint the Ansible code, YAML, shell, Python and GitHub workflows, check the syntax of both playbooks, and fail if a Vault file isn't encrypted or a commit holds a key or token. The last two look at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
 
+The unit tests need no server either:
+
+- **Lockout logic:** which stale ufw rules `ssh_session_rules.py` keeps for an open SSH session. The tests named `known_gap` record rules it gets wrong today.
+- **Templates:** each one is rendered by Ansible with the real settings and made-up secrets. Shell scripts go through shellcheck, and systemd, netplan, sshd and PostgreSQL read their own configs. WSL has no sshd or PostgreSQL server, so those two tests are skipped there and run in CI.
+- **Firewall rules:** the final rules each role declares.
+
 GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
 
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
+- **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
+- **Add or change a ufw rule:** update the list in `tests/unit/test_firewall_rules.py`.
 - **Add a CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
 - **Pinned tools:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file) and others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
 
