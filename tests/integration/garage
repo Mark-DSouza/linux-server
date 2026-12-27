@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The garage role on a throwaway server, on top of base and incus: it applies, a
+# second run changes nothing, verify accepts it, and objects and keys survive
+# deleting and rebuilding the container.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "FAILED: $*"; exit 1; }
+s3() { tests/target/s3 "$@"; }
+
+tests/target/packaged-incus-client
+tests/target/apply --twice base,incus,garage
+tests/target/verify garage
+
+# Two objects, each stored with the key that owns its bucket. The large one is
+# uploaded in parts and split into blocks on disk. The small one fits in
+# Garage's metadata database.
+large=s3://general/rebuild-test/large
+small=s3://pgbackrest/rebuild-test/small
+files=$TARGET_STATE/objects
+mkdir "$files"
+head -c 20M /dev/urandom >"$files/large"
+head -c 1K /dev/urandom >"$files/small"
+s3 wsl s3 cp --no-progress "$files/large" "$large"
+s3 pgbackrest s3 cp --no-progress "$files/small" "$small"
+stored=$(cd "$files" && sha256sum large small)
+rm -r "$files"
+
+incus() { ~/.local/bin/incus "$@"; }
+incus delete --force homeserver:garage
+[ -z "$(incus list homeserver: --format=csv --columns=n)" ] || fail "There is still a container"
+echo "ok: the garage container is deleted"
+
+tests/target/apply garage
+
+mkdir "$files"
+s3 wsl s3 cp --no-progress "$large" "$files/large"
+s3 pgbackrest s3 cp --no-progress "$small" "$files/small"
+(cd "$files" && sha256sum --check <<<"$stored") || fail "An object changed in the rebuild"
+echo "ok: the objects survive the rebuild, and the same keys read them"
+
+# Each key's limits hold after the rebuild too. That pgbackrest is refused on
+# general, and that both keys can write, is up to verify.
+s3 wsl s3 cp --no-progress "$small" "$files/small-by-wsl"
+if output=$(s3 wsl s3 rm "$small" 2>&1) || [[ $output != *AccessDenied* ]]; then
+  fail "The wsl key was not refused when deleting from pgbackrest: $output"
+fi
+echo "ok: the wsl key reads the pgbackrest bucket, and is refused when it deletes there"
+
+s3 wsl s3 rm "$large"
+s3 pgbackrest s3 rm "$small"
+tests/target/verify garage
