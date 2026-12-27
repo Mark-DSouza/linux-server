@@ -28,7 +28,7 @@ up="up --auth-key=HIDDEN --hostname=homeserver --accept-dns=false --advertise-ro
 [ "$(ansible homeserver -m ansible.builtin.command -a 'which tailscale' | tail -n 1)" = /usr/local/bin/tailscale ] \
   || fail "The role would use the real tailscale to join"
 
-# In a run of its own: the failed run below would lose base's pending handlers.
+# The layer below, in a run of its own: the runs from here on are only the tailscale role.
 tests/target/apply base
 
 # A join that fails, with a message that repeats the key.

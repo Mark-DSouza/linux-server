@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, and what may run in a dry run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -151,11 +151,11 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
-The `upgrade` job starts from `main`, or on `main` from its previous commit (`tests/starting-version`). If that version is from before these tests existed, it can't be applied to a runner, so the job says so and skips. `ci-ok` checks that reason itself: once `main` has these tests, a skip is red.
+The `upgrade` job starts from `main`, or on `main` from its previous commit (`tests/starting-version`). If that version is from before these tests existed, it can't be applied to a runner, so the job says so and skips. `ci-ok` checks that reason itself, and any other skip is red. The run of the merge that brings these tests to `main` still skips, and so do the weekly runs until the next commit there: they start from the `main` before that merge.
 
 ### When a run fails
 
-1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
 2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
 3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
 4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
@@ -173,7 +173,7 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 ### What a change needs
 
 - **A role:** a play in `verify.yml`, a script in `tests/integration/` and a job that runs it. Follow the ones that are there.
-- **A CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
+- **A CI job:** copy one in `.github/workflows/ci.yml`, change its name, test and `timeout-minutes`, and add its name to `needs` in `ci-ok`. `static/workflow` fails if that, or another rule for jobs, is forgotten.
 - **A check in `verify.yml`:** a line with its `check_<name>` in `tests/target/verify-checks`. If a runner can't pass it, tag the task `laptop_hardware` or `tailnet` and write `skipped: <why>` after the name.
 - **A template:** a test with its `@template("<role>/<file>")` mark in `tests/unit/test_templates.py`. If it uses a variable that the role's tasks set from what they find on the server, give that a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
 - **A ufw rule:** `declared_ufw_rules` in `verify.yml`, and the list in `tests/unit/test_firewall_rules.py`.

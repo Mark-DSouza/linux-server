@@ -14,7 +14,10 @@ skip_list:
   - name[casing]
   # Names give the value being checked or used where it reads best.
   - name[template]
-  # The database role and the settings verify shares with it use db_.
+  # Some names belong to more than one role. The database role, pgbackrest (which
+  # sets db_pg_version for the database role's handlers) and verify share db_. The
+  # incus role's restart-container.yml, which other roles import, uses restart_,
+  # for its result too. The ufw_rules role's list of rules has just the role's name.
   - var-naming[no-role-prefix]
   # verify looks from outside, as an operator would, with systemctl and curl.
   # ufw_rules stops its transient rollback timer with systemctl, because it

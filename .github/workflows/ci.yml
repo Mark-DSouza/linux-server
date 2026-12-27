@@ -18,9 +18,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# To add a job: put it below the comment with its name here, and its id below
-# the same comment in ci-ok's `needs`. Leave the comments in place: they keep
-# jobs added on different branches from conflicting.
+# To add a job: copy one, and add its name to ci-ok's `needs`. The check
+# static/workflow fails without that.
 jobs:
   static:
     runs-on: ubuntu-26.04
@@ -34,7 +33,6 @@ jobs:
       - uses: ./.github/actions/test-tools
       - run: tests/check static
 
-  # --- unit (#15)
   unit:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -45,7 +43,6 @@ jobs:
       - uses: ./.github/actions/test-tools
       - run: tests/check unit
 
-  # --- base (#16)
   base:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -57,7 +54,6 @@ jobs:
         with:
           test: tests/integration/base
 
-  # --- lockout (#17)
   lockout:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -69,7 +65,6 @@ jobs:
         with:
           test: tests/integration/lockout
 
-  # --- tailscale (#18)
   tailscale:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -81,7 +76,6 @@ jobs:
         with:
           test: tests/integration/tailscale
 
-  # --- incus (#19)
   incus:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -93,7 +87,6 @@ jobs:
         with:
           test: tests/integration/incus
 
-  # --- garage (#20)
   garage:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -105,7 +98,6 @@ jobs:
         with:
           test: tests/integration/garage
 
-  # --- database (#21)
   database:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -117,7 +109,6 @@ jobs:
         with:
           test: tests/integration/database
 
-  # --- backup (#22)
   backup:
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -129,7 +120,6 @@ jobs:
         with:
           test: tests/integration/backup
 
-  # --- e2e (#23)
   e2e:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -141,7 +131,6 @@ jobs:
         with:
           test: tests/e2e/site
 
-  # --- upgrade (#24)
   upgrade:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -167,25 +156,15 @@ jobs:
     if: always()
     needs:
       - static
-      # --- unit
       - unit
-      # --- base
       - base
-      # --- lockout
       - lockout
-      # --- tailscale
       - tailscale
-      # --- incus
       - incus
-      # --- garage
       - garage
-      # --- database
       - database
-      # --- backup
       - backup
-      # --- e2e
       - e2e
-      # --- upgrade
       - upgrade
     runs-on: ubuntu-26.04
     timeout-minutes: 5
