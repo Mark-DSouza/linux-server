@@ -68,8 +68,12 @@ def test_shell_script_passes_shellcheck(name, renderer):
 
 
 def test_systemd_accepts_the_units(renderer, tool, tmp_path):
-    """Together, in a root directory with systemd's own units and a stand-in for each program."""
-    shutil.copytree("/usr/lib/systemd/system", tmp_path / "usr/lib/systemd/system", symlinks=True)
+    """Together, in a root directory with systemd's own targets and a stand-in for each program."""
+    # Only the targets: other packages' units would bring their own warnings.
+    targets = tmp_path / "usr/lib/systemd/system"
+    targets.mkdir(parents=True)
+    for target in Path("/usr/lib/systemd/system").glob("*.target"):
+        shutil.copy(target, targets, follow_symlinks=False)
     directory = tmp_path / "etc/systemd/system"
     directory.mkdir(parents=True)
     units = [shutil.copy(renderer.template(name), directory) for name in UNITS]
