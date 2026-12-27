@@ -19,6 +19,8 @@ inventory/hosts.yml             the host, by its Tailscale MagicDNS name (LAN fa
 inventory/group_vars/all/
   vars.yml                      plain settings
   vault.yml                     secrets (Ansible Vault, encrypted)
+tests/                          checks that need no server (see Tests)
+.github/workflows/ci.yml        runs them on every push
 site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
@@ -32,9 +34,11 @@ To add a layer: create `roles/<name>/`, add it to `site.yml` with a tag of the s
 
 ```bash
 sudo apt install pipx    # if pipx isn't there yet
-pipx install --include-deps ansible
+pipx install --include-deps "$(grep '^ansible==' tests/requirements.in)"
 pipx ensurepath          # then open a new shell
 ```
+
+The version is pinned in `tests/requirements.in`, so WSL and CI use the same Ansible and collections. After that pin changes, run the `pipx install` line again with `--force`.
 
 The incus role also builds the `incus` client for WSL with Go (see [Incus](#incus-ec2)), so Go must be on your `PATH` (a user-level install in `~/.local` is fine).
 
@@ -98,6 +102,24 @@ ssh root@192.168.0.62 true && ssh root@192.168.0.62 systemctl stop homeserver-ro
 ```
 
 If the new login fails, wait 10 minutes and the timer undoes the change.
+
+## Tests
+
+```bash
+tests/check                    # everything that needs no server
+tests/check static             # one group
+tests/check static/shell       # one check
+```
+
+Run it after committing and before pushing (the secret scan reads commits). The first run installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, one minute); later runs take about 15 seconds. It never uses the real Vault password and never contacts the server.
+
+The static checks lint the Ansible code, YAML, shell, Python and GitHub workflows, check the syntax of both playbooks, and fail if a Vault file isn't encrypted or a commit holds a key or token. The last two look at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+
+GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
+
+- **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
+- **Add a CI job:** follow the comment above `jobs:` in `.github/workflows/ci.yml`. A job missing from `ci-ok` fails `static/workflow`.
+- **Pinned tools:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file) and others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
 
 ## Access
 
