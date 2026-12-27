@@ -7,4 +7,3 @@ set -euo pipefail
 df --human-readable /
 free --mebi
 sudo find /var/lib/incus/disks -name '*.img' -exec du --human-readable {} + 2>/dev/null || true
-tail -n 1 /tmp/lowest || true
