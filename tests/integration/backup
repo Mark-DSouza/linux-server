@@ -1,12 +1,77 @@
 #!/usr/bin/env bash
-# TEMPORARY: the data volume is lost too, so the new cluster doesn't match the backups.
+# Backups of the database into Garage on a throwaway server: the pgbackrest role
+# applies on top of garage and database, a second run changes nothing, and verify
+# backs up and restores to a point in time. Backups carry on after the db container
+# is rebuilt. A config that Postgres would reject never causes a restart.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "FAILED: $*"; exit 1; }
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
+  echo "ok: $1"
+}
+in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
+postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
+backups() {
+  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
+}
+# verify checks that its scratch cluster is gone, but not its rows.
+verify_backups() {
+  tests/target/verify "$1"
+  expect "verify left no rows behind" "" "$(postgres "select to_regclass('verify_pgbackrest')")"
+}
+
 tests/target/packaged-incus-client
-tests/target/apply base,incus,garage,database
-~/.local/bin/incus exec homeserver:db -- systemctl start pgbackrest-backup.service
+tests/target/apply --twice base,incus,garage,database
+verify_backups database
+
+# --- The db container is deleted and rebuilt
+
+before=$(backups)
+[ "$(wc -l <<<"$before")" -ge 2 ] || fail "Expected the role's first backup and verify's, got: $before"
 ~/.local/bin/incus delete --force homeserver:db
-~/.local/bin/incus storage volume delete homeserver:default db-data
 tests/target/apply database
-echo "PROBE the role accepted a new cluster"
-tests/target/verify pgbackrest
+
+expect "the same backups are listed after the rebuild, and no others" "$before" "$(backups)"
+# Includes archiving, and a restore from a new incremental backup. That one builds
+# on the full backup from before the rebuild.
+verify_backups pgbackrest
+
+# The nightly backup, as the timer starts it: full (F) or differential (D),
+# where verify's are incremental.
+before=$(backups)
+in_db systemctl start pgbackrest-backup.service
+after=$(backups)
+expect "the earlier backups are still listed" "$before" "$(head -n -1 <<<"$after")"
+[[ $(tail -n 1 <<<"$after") == *[FD] ]] || fail "The nightly backup service made no backup: $after"
+echo "ok: the nightly backup service made a new backup"
+
+# --- A config that Postgres rejects
+
+# How a task or handler of the rejected run ended.
+outcome() { awk -F'\t' -v name="$1" '$4 == name {print $1}' "$TARGET_STATE/rejected-config.tsv"; }
+
+# Postgres runs without archiving, so the role changes 20-pgbackrest.conf and
+# wants a restart. Another file has a value that would keep Postgres from starting.
+conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
+in_db sed -i 's/^archive_mode = .*/archive_mode = off/' "$conf_d/20-pgbackrest.conf"
+in_db sh -c 'systemctl restart "postgresql@$(ls /etc/postgresql)-main"'
+expect "before: Postgres runs without archiving" off "$(postgres "show archive_mode")"
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+started=$(postgres "select pg_postmaster_start_time()")
+
+if playbook rejected-config site.yml --tags database; then
+  fail "The run succeeded although Postgres can't read its config"
+fi
+expect "the role changed its settings" changed "$(outcome "Turn on WAL archiving to pgBackRest")"
+expect "the check rejected the config" failed "$(outcome "Check the PostgreSQL config before restarting")"
+expect "the restart was skipped" skipped "$(outcome "Restart PostgreSQL for WAL archiving")"
+expect "Postgres was not restarted" "$started" "$(postgres "select pg_postmaster_start_time()")"
+expect "Postgres still uses its old config" off "$(postgres "show archive_mode")"
+
+# Without the bad value, the next run does restart it, and pgBackRest's own check
+# (a task of the role) finds archiving healthy.
+in_db rm "$conf_d/99-test.conf"
+tests/target/apply database
+expect "the next run turns archiving on" on "$(postgres "show archive_mode")"
