@@ -1,0 +1,16 @@
+extends: default
+ignore: |
+  inventory/group_vars/all/vault.yml
+rules:
+  # The repo's files start with a comment or the first key, not "---".
+  document-start: disable
+  # Both { a: b } and {a: b} are fine.
+  braces: {max-spaces-inside: 1}
+  # Jinja expressions and URLs are often clearer unbroken.
+  line-length: {max: 160}
+  # `on:` is a key in GitHub workflows, not a boolean.
+  truthy: {check-keys: false}
+  # The next three are what ansible-lint requires.
+  comments: {min-spaces-from-content: 1}
+  comments-indentation: disable
+  octal-values: {forbid-implicit-octal: true, forbid-explicit-octal: true}

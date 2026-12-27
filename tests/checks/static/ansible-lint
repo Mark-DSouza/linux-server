@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Ansible linting, with the rules in .ansible-lint. Offline: the collections
+# come with the pinned `ansible` package.
+set -euo pipefail
+ansible-lint --offline --strict --nocolor

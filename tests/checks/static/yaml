@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# YAML linting, with the rules in .yamllint. Includes hidden directories.
+set -euo pipefail
+git ls-files -z --cached --others --exclude-standard '*.yml' '*.yaml' .yamllint .ansible-lint |
+  xargs -0 yamllint --strict

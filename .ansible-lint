@@ -1,0 +1,22 @@
+# Run by tests/checks/static/ansible-lint.
+profile: production
+
+exclude_paths:
+  - .github/
+  # Encrypted.
+  - inventory/group_vars/all/vault.yml
+
+# risky-shell-pipe stays on. The `noqa` marks in verify.yml are on checks that
+# judge the output of a pipe, not its exit status.
+skip_list:
+  # Check names in verify.yml are "<layer>: <what>", in lower case, and the
+  # summary prints them.
+  - name[casing]
+  # Names give the value being checked or used where it reads best.
+  - name[template]
+  # The database role and the settings verify shares with it use db_.
+  - var-naming[no-role-prefix]
+  # verify looks from outside, as an operator would, with systemctl and curl.
+  # ufw_rules stops its transient rollback timer with systemctl, because it
+  # may not exist.
+  - command-instead-of-module

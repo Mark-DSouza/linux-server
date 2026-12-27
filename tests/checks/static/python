@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Python linting: every .py file, and scripts with a Python shebang.
+set -euo pipefail
+{
+  git ls-files -z --cached --others --exclude-standard '*.py'
+  git grep --untracked -lzE '^#!.*\bpython3?\b' -- ':!*.py' ':!*.j2'
+} | xargs -0 ruff check --no-cache
