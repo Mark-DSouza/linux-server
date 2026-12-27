@@ -408,7 +408,10 @@
     # Port the container listens on for the reach-from-WSL check.
     verify_port: 8000
   tasks:
-    - name: "incus: storage pool is a btrfs loop file of 300GiB"
+    - name: "incus: storage pool is a btrfs loop file of {{ incus_pool_size }}"
+      vars:
+        # Ansible reads GB as 1024³ bytes, but doesn't know GiB.
+        pool_bytes: "{{ incus_pool_size | replace('iB', 'B') | human_to_bytes }}"
       ansible.builtin.shell: >-
         set -o pipefail;
         incus query /1.0/storage-pools/default
@@ -421,10 +424,10 @@
       changed_when: false
       failed_when: >-
         check_incus_pool_btrfs_loop.rc != 0 or
-        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs 300GiB /var/lib/incus/disks/default.img' or
-        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != 300 * 1024 ** 3 or
+        check_incus_pool_btrfs_loop.stdout_lines[0] != 'btrfs ' ~ incus_pool_size ~ ' /var/lib/incus/disks/default.img' or
+        (check_incus_pool_btrfs_loop.stdout_lines[1].split()[0] | int) != pool_bytes | int or
         (check_incus_pool_btrfs_loop.stdout_lines[1].split()[1] | int) * (check_incus_pool_btrfs_loop.stdout_lines[1].split()[2] | int)
-          >= 300 * 1024 ** 3
+          >= pool_bytes | int
 
     - name: "incus: incusbr0 is a NAT bridge on the fixed subnet"
       ansible.builtin.command: incus query /1.0/networks/incusbr0

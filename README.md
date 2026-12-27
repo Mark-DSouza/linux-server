@@ -181,7 +181,7 @@ Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group
 
 The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and sets it up from a preseed (`roles/incus/templates/preseed.yaml.j2`, re-applied whenever it changes):
 
-- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size`). It only uses the space instances actually fill.
+- storage pool `default`: btrfs **loop file** `/var/lib/incus/disks/default.img`, sparse, 300 GiB (`incus_pool_size` in `inventory/group_vars/all/vars.yml`). It only uses the space instances actually fill.
 - network `incusbr0`: NAT bridge on the fixed subnet `10.77.0.0/24` (`incus_bridge_address` in `inventory/group_vars/all/vars.yml`), IPv4 only. Tailscale advertises this subnet to the tailnet. DHCP hands out `.100`–`.254` only (`incus_bridge_dhcp_ranges`), so fixed instance addresses go below `.100`: `garage` is `.10`, `db` is `.20`.
 - API on port 8443 on every address; ufw decides who can reach it.
 

@@ -1,8 +1,8 @@
 # btrfs storage pool as a sparse loop file on / (the install used full-disk
 # LVM, so there is no spare partition). Incus creates it at
-# /var/lib/incus/disks/<pool>.img.
+# /var/lib/incus/disks/<pool>.img. Its size is incus_pool_size in
+# inventory/group_vars/all/vars.yml, because verify checks it too.
 incus_pool_name: default
-incus_pool_size: 300GiB
 
 # API and web UI. Listens on every address; ufw limits who can reach it.
 incus_https_port: 8443
