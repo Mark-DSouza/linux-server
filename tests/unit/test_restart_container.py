@@ -19,14 +19,18 @@ SCRIPT = REPO / "roles/incus/files/restart-container.sh"
 MARK = "user.needs_restart"
 
 # Files: `container` (RUNNING or STOPPED), `service` (yes or no: it has a process), `result` (systemd's last result for it),
-# `marked`, and what the test wants: service-stop (clean, unclean, never), dead (its systemd doesn't answer), hangs, broken-start.
+# `marked`, and what the test wants: service-stop (clean, unclean, never), dead (its systemd doesn't answer), hangs, broken-start,
+# no-units (only the listing of units fails), no-force (forcing it fails), lost (the container's stop fails, and Incus doesn't
+# answer the next question about its state).
 FAKE = f"""
 cd "$SERVER"
 echo "$*" >>calls
 systemctl() {{
   [ ! -e dead ] || {{ echo "Transport endpoint is not connected" >&2; exit 1; }}
   case $1 in
-    list-units) if [ "$(cat service)" = yes ]; then echo "$(cat unit) loaded active running A service"; fi ;;
+    list-units)
+      [ ! -e no-units ] || {{ echo "Failed to list units: Connection timed out" >&2; exit 1; }}
+      if [ "$(cat service)" = yes ]; then echo "$(cat unit) loaded active running A service"; fi ;;
     stop)
       case $(cat service-stop) in
         clean) echo no >service; echo success >result ;;
@@ -38,7 +42,9 @@ systemctl() {{
   esac
 }}
 case $1 in
-  list) echo "other,RUNNING"; echo "db,$(cat container)" ;;
+  list)
+    if [ -e unreachable ]; then rm unreachable; exit 1; fi
+    echo "other,RUNNING"; echo "db,$(cat container)" ;;
   config)
     case $2 in
       get) [ ! -e marked ] || echo true ;;
@@ -47,8 +53,11 @@ case $1 in
   start) [ "$(cat container)" = STOPPED ] && echo RUNNING >container && echo yes >service && rm -f dead hangs ;;
   stop)
     [ "$(cat container)" = RUNNING ] || exit 1
-    if [ "$2" = --force ]; then echo "forced with service: $(cat service)" >forced
+    if [ "$2" = --force ]; then
+      [ ! -e no-force ] || exit 1
+      echo "forced with service: $(cat service)" >forced
     elif [ -e refused ]; then exit 1
+    elif [ -e lost ]; then touch unreachable; exit 1
     elif [ -e hangs ]; then sleep "${{3}}"; touch dead; exit 1; fi
     echo "service at the stop: $(cat service)" >stopped
     echo STOPPED >container ;;
@@ -172,6 +181,38 @@ def test_not_knowing_whether_the_service_stopped_is_not_forced(server, state):
     assert result.returncode == 1
     assert server.get("stopped") is None
     assert server.get("forced") is None
+
+
+@pytest.mark.parametrize("state", [{}, {"no-answer": ""}], ids=["runs", "may-run"])
+def test_a_service_whose_unit_is_unknown_is_not_stopped(server, state):
+    """Nothing could start it again."""
+    server.set(**{"no-units": ""}, **state)
+    result = server.restart()
+    assert result.returncode == 1
+    assert "systemctl stop" not in server.get("calls")
+    assert server.get("service") == "yes"
+    assert server.get("stopped") is None
+    assert "is still up" in result.stdout
+    assert server.get("marked") is not None
+
+
+@pytest.mark.parametrize("trouble", [{"lost": ""}, {"hangs": "", "no-force": ""}], ids=["lost", "no-force"])
+def test_a_container_that_does_not_stop_gets_its_service_back(server, trouble):
+    server.set(**trouble)
+    result = server.restart()
+    assert server.get("container") == "RUNNING"
+    assert result.returncode == 1
+    assert "systemctl start postgresql@18-main.service" in server.get("calls")
+    # The next run tries again.
+    assert server.get("marked") is not None
+
+
+def test_nothing_is_stopped_while_incus_does_not_answer(server):
+    server.set(unreachable="")
+    result = server.restart()
+    assert result.returncode == 1
+    assert server.get("service") == "yes"
+    assert server.get("marked") is not None
 
 
 def test_a_service_that_had_failed_does_not_block_the_restart(server):

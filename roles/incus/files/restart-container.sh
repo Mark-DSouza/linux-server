@@ -7,7 +7,8 @@
 # Its service (systemd units, may be a pattern, and the name of their processes)
 # has to stop cleanly first. Only then is it safe to force the container to stop,
 # if its shutdown hangs: that happened in CI in December 2026. If the service
-# doesn't stop cleanly, the container stays up.
+# doesn't stop cleanly, the container stays up. And if it isn't known which unit
+# runs, nothing is stopped: a pattern doesn't find a stopped unit to start again.
 set -euo pipefail
 
 container=$1
@@ -46,9 +47,16 @@ stopped_cleanly() {
     [ "$(inside 30 systemctl show --property=Result --value "$unit")" = success ] || return 1
   done
 }
+# After a stop that failed: is the container up all the same? If Incus doesn't
+# say, assume so: its service would stay down in a container that is taken as restarted.
+still_up() {
+  local now
+  now=$(state) || give_up "Incus could not stop it, and doesn't say what state it is in"
+  [ "$now" = RUNNING ]
+}
 # Leave the container as it is, with its service running.
 give_up() {
-  local unit
+  local unit now up="It is still up"
   for unit in $running; do inside 120 systemctl start "$unit" || true; done
   look
   case $alive in
@@ -56,7 +64,8 @@ give_up() {
     no) now="is NOT running, and didn't start again" ;;
     *) now="is in an unknown state" ;;
   esac
-  say "$1, so the container was not restarted. It is still up, and ${running:-$units} $now."
+  [ "$(state)" = RUNNING ] || up="It may not be up"
+  say "$1, so the container was not restarted. $up, and ${running:-$units} $now."
   say "Its new settings wait for that restart. See what's wrong with: incus exec $container -- journalctl -n 50 -u '$units'"
   say "Then apply the role again."
   exit 1
@@ -71,10 +80,12 @@ if [ "$(incus config get "$container" user.needs_restart </dev/null)" != true ];
 fi
 
 how=restarted
-if [ "$(state)" = RUNNING ]; then
+status=$(state) # without an answer the script ends here
+if [ "$status" = RUNNING ]; then
   look
   before=$alive
   running=$(names) || running=
+  [ "$before" = no ] || [ -n "$running" ] || give_up "It isn't known which unit to start again after stopping $units"
   inside "$service_limit" systemctl stop "$units" || true
   look
   [ "$alive" = no ] || give_up "$units didn't stop"
@@ -82,11 +93,11 @@ if [ "$(state)" = RUNNING ]; then
   [ "$before" = no ] || stopped_cleanly || give_up "$units didn't stop cleanly"
 
   started=$SECONDS
-  if ! incus stop --timeout "$container_limit" "$container" </dev/null; then
-    if [ "$(state)" = RUNNING ]; then
-      [ $((SECONDS - started)) -ge "$container_limit" ] || give_up "Incus could not stop it"
-      how="its shutdown hung for $container_limit s, so it was forced, after $units had stopped"
-      timeout 300 incus stop --force "$container" </dev/null
+  if ! incus stop --timeout "$container_limit" "$container" </dev/null && still_up; then
+    [ $((SECONDS - started)) -ge "$container_limit" ] || give_up "Incus could not stop it"
+    how="its shutdown hung for $container_limit s, so it was forced, after $units had stopped"
+    if ! timeout 300 incus stop --force "$container" </dev/null && still_up; then
+      give_up "Incus could not stop it, not even by force"
     fi
   fi
 fi
