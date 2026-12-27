@@ -2,7 +2,7 @@
 # Run as root by tests/target/diagnose.
 set -x
 # What a hanging test is waiting for, usually apt.
-ps -eo pid,etime,stat,args --forest | grep -v ' \[' | cut -c1-200
+ps --ppid 2 -p 2 --deselect -o pid,etime,stat,args --forest | cut -c1-200
 fuser --verbose /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock
 ls -l --time-style=full-iso /var/cache/apt/archives/partial
 ss -tnp state established
