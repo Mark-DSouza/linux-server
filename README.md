@@ -125,6 +125,8 @@ GitHub Actions runs the same checks on every push, weekly on `main`, and by hand
 
 CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and the checks a runner can't pass are listed in `tests/target/skipped-checks`. Joining the tailnet is faked (`tests/target/fake/tailscale`), so CI has no Tailscale account or key; the rest of Tailscale is real. These scripts refuse to run outside CI.
 
+The `base` job also makes runs fail on purpose: a setting changed before the failure must still end up in use (see the comment in `site.yml`), a broken sshd config must never be loaded, and `verify.yml` must notice an sshd that hasn't loaded its config.
+
 The `lockout` job tests the protection against locking yourself out, from a client whose traffic really passes through ufw: a stale rule an open SSH session depends on is kept, other stale rules of the role are deleted, and when a new SSH login fails the rollback timer turns ufw off.
 
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
