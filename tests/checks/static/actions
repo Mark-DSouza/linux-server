@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# GitHub Actions workflows are valid, and the shell inside them is linted.
+set -euo pipefail
+actionlint
