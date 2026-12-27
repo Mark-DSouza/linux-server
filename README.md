@@ -344,7 +344,7 @@ incus delete --force db
 ansible-playbook site.yml --tags database
 ```
 
-The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data.
+The role sees a cluster on the volume with no config for it in the new container, writes Debian's standard config, puts the existing data back in place and applies its settings; roles and databases are already there. Never delete the `db-data` volume (`incus storage volume delete default db-data`) unless you mean to lose the data. CI's `database` job does this rebuild on every push and checks that the rows are still there.
 
 `verify` connects from WSL as each declared owner to its database (and writes a temporary row), logs in as every declared role, checks that a wrong password is refused, checks Postgres's own reading of `pg_hba.conf` (TCP only from the allowed networks, all `scram-sha-256`), and checks the container's limit, autostart, address and data volume.
 
