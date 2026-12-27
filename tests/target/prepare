@@ -23,10 +23,13 @@ sed 's/ \(.*\)/: "\1"/' "$TARGET_STATE/secrets" \
 
 # --- What the runner image has and the server doesn't.
 echo "Removing what the server doesn't have"
-# A runner has never run its daily upgrade, so enabling the timer would start
-# one right away, holding the apt lock for minutes.
-sudo mkdir -p /var/lib/systemd/timers
-sudo touch /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer
+# A runner's daily upgrade is overdue, so once the base role enables the timer,
+# one can start at any moment and hold the apt lock for minutes. The timer stays
+# real, but the upgrade does nothing.
+sudo mkdir -p /etc/systemd/system/apt-daily-upgrade.service.d
+printf '%s\n' '[Service]' ExecStartPre= ExecStart= ExecStart=/bin/true \
+  | sudo tee /etc/systemd/system/apt-daily-upgrade.service.d/ci.conf >/dev/null
+sudo systemctl daemon-reload
 # Swap of its own: a file on some runners, and on others zram0, which the base
 # role sets up itself.
 sudo swapoff --all
@@ -39,8 +42,9 @@ for zram in /dev/zram*; do
     sleep 1
   done
 done
-# Docker drops forwarded traffic, so Incus instances would have no internet. At
-# this point only Docker has rules in these tables, and ufw is still off.
+# Docker drops forwarded traffic and puts its rules ahead of ufw's, so without
+# this the firewall isn't a fresh server's. At this point only Docker has rules
+# in these tables, and ufw is still off.
 sudo systemctl disable --quiet --now docker.socket docker.service containerd.service
 for iptables in iptables ip6tables; do
   sudo "$iptables" --policy FORWARD ACCEPT

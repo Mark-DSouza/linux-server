@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The incus role on a throwaway server, on top of base: it applies, a second run
+# changes nothing, and verify launches, uses and deletes a container.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+tests/target/apply --twice base,incus
+tests/target/verify incus
+
+# The Incus client on another machine on the home network, so through the firewall.
+incus() { tests/target/from-lan "$HOME/.local/bin/incus" "$@"; }
+[ "$(incus query homeserver:/1.0 | jq -r .auth)" = trusted ] || { echo "The server doesn't trust the client"; exit 1; }
+echo "ok: the Incus client manages the server from the home network"

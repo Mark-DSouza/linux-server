@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Give the control node Ubuntu's own build of the Incus client, so that the incus
+# role doesn't spend 40 seconds and 0.5 GB building the same version with Go. For
+# tests of the layers above Incus; the incus and e2e tests do build it.
+# If Ubuntu's version isn't the role's, the role still builds its own.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+unpacked=$(mktemp -d)
+cd "$unpacked"
+apt-get -qq download incus-client
+dpkg-deb --extract incus-client_*.deb .
+install -D usr/bin/incus ~/.local/bin/incus
+rm -r "$unpacked"
+~/.local/bin/incus --version

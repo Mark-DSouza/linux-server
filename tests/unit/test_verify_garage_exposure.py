@@ -1,13 +1,7 @@
 """The verify check "garage: nothing is exposed on the host", run with fake `ufw` and `ss` commands."""
 
-import json
-import os
-import subprocess
-import sys
-
 import pytest
-import yaml
-from render import REPO, walk
+from verify_check import run_check
 
 NAME = "garage: nothing is exposed on the host"
 
@@ -37,46 +31,12 @@ CASES = {
 
 @pytest.fixture(scope="module")
 def passed(tmp_path_factory):
-    """Whether the check passes, by case. One playbook runs them all, as this user on this machine."""
-    root = tmp_path_factory.mktemp("exposure")
-    plays = yaml.safe_load((REPO / "verify.yml").read_text())
-    [task] = [t for play in plays for t in walk(play.get("tasks")) if t.get("name", "").startswith(NAME)]
-
-    cases = []
-    for number, ((ufw, ufw_status, ss, ss_status), _) in enumerate(CASES.values()):
-        fakes = root / str(number)
-        fakes.mkdir()
-        for command, args, output, status in (
-            ("ufw", "status", ufw, ufw_status),
-            ("ss", "-Hltn sport = :3900", ss, ss_status),
-        ):
-            (fakes / f"{command}.out").write_text(output + "\n" if output else "")
-            (fakes / command).write_text(
-                f'#!/bin/sh\n[ "$*" = "{args}" ] || exit 64\ncat "$0.out"\nexit {status}\n')
-            (fakes / command).chmod(0o755)
-        cases.append({
-            "hosts": "localhost",
-            "gather_facts": False,
-            "ignore_errors": True,
-            "vars_files": [str(REPO / "inventory/group_vars/all/vars.yml")],
-            "environment": {"PATH": f"{fakes}:{os.environ['PATH']}"},
-            "tasks": [task],
-        })
-    (root / "check.yml").write_text(yaml.safe_dump(cases))
-    (root / "ansible.cfg").write_text("")
-
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
-    env |= {"ANSIBLE_CONFIG": str(root / "ansible.cfg"), "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json"}
-    run = subprocess.run(
-        ["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", f"ansible_python_interpreter={sys.executable}",
-         "check.yml"],
-        cwd=root, env=env, text=True, check=False, capture_output=True,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    results = [play["tasks"][0]["hosts"]["localhost"] for play in json.loads(run.stdout)["plays"]]
-    # A fake called in an unexpected way exits with 64.
-    assert not [r for r in results if r.get("rc") == 64], results
-    return {case: not result.get("failed", False) for case, result in zip(CASES, results, strict=True)}
+    """Whether the check passes, by case."""
+    cases = [
+        ([("ufw", "status", ufw, ufw_status), ("ss", "-Hltn sport = :3900", ss, ss_status)], {})
+        for (ufw, ufw_status, ss, ss_status), _ in CASES.values()
+    ]
+    return dict(zip(CASES, run_check(tmp_path_factory.mktemp("exposure"), NAME, cases), strict=True))
 
 
 @pytest.mark.parametrize("case", CASES)

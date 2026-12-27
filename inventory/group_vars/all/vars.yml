@@ -33,6 +33,10 @@ ethernet_interface: enp1s0
 # was replaced (2026-12-26).
 battery_conservation_mode: true
 
+# Incus storage pool: the size of the sparse loop file on /, in Incus's units.
+# It only uses the space instances actually fill.
+incus_pool_size: 300GiB
+
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
 # and the k3s defaults (10.42.0.0/16, 10.43.0.0/16).

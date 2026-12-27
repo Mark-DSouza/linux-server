@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Print how much disk and memory the test target has left, and what the Incus
+# pool takes of the disk. The action runs it before and after the test.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+df --human-readable /
+free --mebi
+sudo find /var/lib/incus/disks -name '*.img' -exec du --human-readable {} + 2>/dev/null || true
