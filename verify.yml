@@ -17,6 +17,8 @@
     target: "{{ ansible_host }}"
     ssh_opts: >-
       -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+    # An address on the home network, for sshd's Match rules: its first one.
+    lan_client: "{{ lan_subnet | split('/') | first }}"
   tasks:
     - name: "access: root can log in with the WSL key"
       delegate_to: localhost
@@ -43,7 +45,7 @@
     - name: "access: sshd does not permit root password login (effective config for a LAN client)"
       ansible.builtin.shell: >-
         set -o pipefail;
-        sshd -T -C user=root,host=lan-client,addr=192.168.0.100
+        sshd -T -C user=root,host=lan-client,addr={{ lan_client }}
         | grep '^permitrootlogin '
       args:
         executable: /bin/bash
@@ -67,7 +69,7 @@
     - name: "access: sshd offers password login to mark"
       ansible.builtin.shell: >-
         set -o pipefail;
-        sshd -T -C user=mark,host=lan-client,addr=192.168.0.100
+        sshd -T -C user=mark,host=lan-client,addr={{ lan_client }}
         | grep '^passwordauthentication '
       args:
         executable: /bin/bash
