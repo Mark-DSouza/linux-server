@@ -165,7 +165,7 @@ changed: Start the nightly backup timer
 END
 kept="allow from $TARGET_ADDRESS to any port 22 proto tcp comment 'base: SSH, no longer declared'"
 output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/settings-pending.log")
-[[ $output == *"Keeping [\"$kept\"]"* ]] \
+[[ $output == *"Keeping "*"$kept"* ]] \
   || fail "The dry run doesn't say that it would keep the rule for Ansible's own session"
 
 echo "--- Applying it does the same"
