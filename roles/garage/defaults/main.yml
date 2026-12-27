@@ -31,4 +31,4 @@ garage_admin_port: 3903
 garage_admin_url: "http://127.0.0.1:{{ garage_admin_port }}"
 
 # RAM is tight: Garage's default write buffer is 256MiB, the whole limit.
-garage_block_ram_buffer_max: 48MiB
+garage_block_ram_buffer_max: 32MiB
