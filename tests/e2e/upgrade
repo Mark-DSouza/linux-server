@@ -10,9 +10,6 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-while sleep 1; do df --output=avail --block-size=M / | tail -n 1; done >"$TARGET_STATE/free" &
-trap 'kill %1; echo "Lowest free disk: $(sort -n "$TARGET_STATE/free" | head -n 1)"' EXIT
-
 fail() { echo "FAILED: $*"; exit 1; }
 expect() { # expect <what> <wanted> <got>
   [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
