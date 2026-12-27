@@ -11,13 +11,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
-expect() { # expect <what> <wanted> <got>
-  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
-  echo "ok: $1"
-}
 verify_fails() { tests/target/verify --fails "$(IFS=,; echo "$*")" all; }
-in_instance() { ~/.local/bin/incus exec "homeserver:$1" -- "${@:2}"; }
 
 tests/target/apply --twice all
 tests/target/verify all
@@ -53,15 +47,14 @@ broken=/etc/ssh/sshd_config.d/50-test.conf
 echo "NoSuchSetting yes" | sudo tee "$broken" >/dev/null
 before=$(sshd_state)
 if playbook broken-sshd site.yml; then fail "The run succeeded although sshd's config is broken"; fi
-outcome() { awk -F'\t' -v name="$1" '$4 == name {print $1}' "$TARGET_STATE/broken-sshd.tsv"; }
 expect "the run corrected the setting" changed \
-  "$(outcome "Configure sshd (root by key only, password login for others)")"
-expect "sshd's config was rejected" failed "$(outcome "Check sshd configuration")"
+  "$(outcome broken-sshd "Configure sshd (root by key only, password login for others)")"
+expect "sshd's config was rejected" failed "$(outcome broken-sshd "Check sshd configuration")"
 flushed_by=$(sed -n '/^RUNNING HANDLER \[base : Check sshd configuration\]/q; s/^TASK \[\([a-z_]*\) : .*/\1/p' \
   "$TARGET_STATE/broken-sshd.log" | tail -n 1)
 expect "that was in the garage role's own flush" garage "$flushed_by"
-expect "the run stopped there" "" "$(outcome "Wait for Garage to be healthy")"
-expect "the reload was skipped" skipped "$(outcome "Reload ssh service")"
+expect "the run stopped there" "" "$(outcome broken-sshd "Wait for Garage to be healthy")"
+expect "the reload was skipped" skipped "$(outcome broken-sshd "Reload ssh service")"
 expect "sshd is the same process, and has loaded nothing" "$before" "$(sshd_state)"
 expect "sshd still works, on its old settings" root "$(root_by_password)"
 

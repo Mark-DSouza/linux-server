@@ -25,6 +25,26 @@ export ANSIBLE_VAULT_PASSWORD_FILE=$TARGET_STATE/vault_pass
 export ANSIBLE_CALLBACK_PLUGINS=$PWD/tests/target/callback_plugins
 export ANSIBLE_CALLBACKS_ENABLED=results
 
+# --- For the tests. The upgrade test also runs an older version's tests/target/apply:
+# that uses its own lib.sh, not this one.
+
+fail() { echo "FAILED: $*" >&2; exit 1; }
+expect() { # expect <what> <wanted> <got>
+  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
+  echo "ok: $1"
+}
+# in_instance <container> <command>...: run it in the garage or db container.
+in_instance() { ~/.local/bin/incus exec "homeserver:$1" -- "${@:2}"; }
+in_db() { in_instance db "$@"; }
+# The labels of the backups in the repository, oldest first.
+backups() {
+  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
+}
+# outcome <run> <task>: how a task or handler of a playbook run ended.
+outcome() { awk -F'\t' -v name="$2" '$4 == name {print $1}' "$TARGET_STATE/$1.tsv"; }
+
+# --- Playbook runs
+
 # Copy stdin to stdout, with each secret replaced by its name. For output that
 # isn't a playbook's: Garage, for one, logs the ID of the key in every request.
 hide_secrets() {

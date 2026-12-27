@@ -9,10 +9,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
 incus() { ~/.local/bin/incus "$@"; }
-in_instance() { incus exec "homeserver:$1" -- "${@:2}"; }
-in_db() { in_instance db "$@"; }
 
 # What a dry run could have changed: files (by the time of any change to them),
 # firewall rules, services, containers, and what's in Garage and Postgres.

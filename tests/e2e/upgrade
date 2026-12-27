@@ -10,17 +10,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
-expect() { # expect <what> <wanted> <got>
-  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
-  echo "ok: $1"
-}
 s3() { tests/target/s3 "$@"; }
-in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
-# The labels in the repository, oldest first.
-backups() {
-  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
-}
 rows() { tests/target/psql app -c "select count(*), sum(n) from upgrade_test"; }
 
 start=$(tests/starting-version)

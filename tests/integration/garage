@@ -5,7 +5,6 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
 s3() { tests/target/s3 "$@"; }
 
 tests/target/packaged-incus-client

@@ -9,13 +9,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
-expect() { # expect <what> <wanted> <got>
-  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
-  echo "ok: $1"
-}
 incus() { ~/.local/bin/incus "$@"; }
-in_instance() { incus exec "homeserver:$1" -- "${@:2}"; }
 booted() { incus query "homeserver:/1.0/instances/$1" | jq --raw-output .last_used_at; }
 setting() { incus config get "homeserver:$1" "$2"; }
 run() { playbook "$1" site.yml --skip-tags pgbackrest "${@:2}"; }

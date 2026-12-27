@@ -9,5 +9,5 @@ tests/target/verify incus
 
 # The Incus client on another machine on the home network, so through the firewall.
 incus() { tests/target/from-lan "$HOME/.local/bin/incus" "$@"; }
-[ "$(incus query homeserver:/1.0 | jq -r .auth)" = trusted ] || { echo "The server doesn't trust the client"; exit 1; }
+[ "$(incus query homeserver:/1.0 | jq -r .auth)" = trusted ] || fail "The server doesn't trust the client"
 echo "ok: the Incus client manages the server from the home network"

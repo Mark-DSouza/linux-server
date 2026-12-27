@@ -6,8 +6,6 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "$*"; exit 1; }
-in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
 cluster_id() { in_db runuser -u postgres -- psql -XAtc "select system_identifier from pg_control_system()"; }
 # The rows and the cluster are the ones from before the first rebuild.
 expect_rows() {

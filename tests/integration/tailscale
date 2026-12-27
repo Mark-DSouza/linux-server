@@ -8,7 +8,6 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "$*"; exit 1; }
 fake=/var/lib/fake-tailscale
 awk '$1 == "vault_tailscale_authkey" {printf "%s", $2}' "$TARGET_STATE/secrets" >"$TARGET_STATE/auth-key"
 [ -s "$TARGET_STATE/auth-key" ] || fail "No auth key in the secrets"

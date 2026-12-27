@@ -8,16 +8,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-fail() { echo "FAILED: $*"; exit 1; }
-expect() { # expect <what> <wanted> <got>
-  [ "$2" = "$3" ] || fail "$1: wanted '$2', got '$3'"
-  echo "ok: $1"
-}
-in_db() { ~/.local/bin/incus exec homeserver:db -- "$@"; }
 postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
-backups() {
-  in_db runuser -u postgres -- pgbackrest --stanza=main --output=json info | jq --raw-output '.[0].backup[].label'
-}
 # verify checks that its scratch cluster is gone, but not its rows.
 verify_backups() {
   tests/target/verify "$1"
@@ -56,8 +47,6 @@ verify_backups garage,pgbackrest
 
 # --- Settings that Postgres rejects, and what a rejected run leaves behind
 
-# How a task or handler of a run ended.
-outcome() { awk -F'\t' -v name="$2" '$4 == name {print $1}' "$TARGET_STATE/$1.tsv"; }
 in_use() { postgres "select string_agg(setting, ' ' order by name) from pg_settings where name in ('archive_timeout', 'max_connections')"; }
 started() { postgres "select pg_postmaster_start_time()"; }
 verify_settings() { # verify_settings <what this shows> pass|<the check that must fail>

@@ -56,6 +56,22 @@ def test_every_script_starts_with_the_guard(script):
     assert re.fullmatch(r'\. "\$\(dirname "\$0"\)/(\.\./target/)?lib\.sh"', commands[0])
 
 
+# --- What the tests share
+
+@pytest.mark.parametrize(("got", "status", "output"), [
+    ("yes", 0, "ok: it works\ngoes on\n"),
+    ("no", 1, "FAILED: it works: wanted 'yes', got 'no'\n"),
+    ("", 1, "FAILED: it works: wanted 'yes', got ''\n"),
+])
+def test_expect_ends_a_test_on_another_value(run, fake, tmp_path, got, status, output):
+    env = fake("id", "echo runner") | CI
+    script = tmp_path / "script"
+    script.write_text(f"#!/bin/bash\n. {TESTS}/target/lib.sh\nexpect 'it works' yes '{got}'\necho goes on\n")
+    script.chmod(0o755)
+    result = run(script, env=env)
+    assert (result.returncode, result.stdout) == (status, output)
+
+
 # --- Applying a layer, with a fake ansible-playbook
 
 @pytest.fixture

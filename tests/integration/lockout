@@ -14,14 +14,6 @@ client=198.51.100.100      # where the client's new connections come from
 ansible_from=198.51.100.200 # where Ansible's connection comes from, a second address
 rollback=homeserver-ufw-rollback.service
 
-expect() { # expect <what> <wanted> <got>
-  if [ "$2" != "$3" ]; then
-    echo "FAILED: $1: wanted '$2', got '$3'"
-    exit 1
-  fi
-  echo "ok: $1"
-}
-
 # --- What the client sees
 
 # open, blocked (no answer at all, as from ufw) or closed (refused)
@@ -98,7 +90,7 @@ for port in 8081 8082 8083; do
 done
 for port in 8081 8082 8083; do
   timeout 15 bash -c "until (</dev/tcp/$TARGET_ADDRESS/$port) 2>/dev/null; do sleep 0.2; done" \
-    || { echo "Nothing listens on $port"; exit 1; }
+    || fail "Nothing listens on $port"
 done
 
 echo "--- ufw blocks the client unless a rule lets it in"
@@ -131,7 +123,7 @@ ended=$SECONDS
 output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/with-session.log")
 for address in "$old_lan" "$ansible_from"; do
   [[ $output == *"allow from $address to any port 22 "* ]] \
-    || { echo "FAILED: the run doesn't say that it keeps the rule for $address"; exit 1; }
+    || fail "the run doesn't say that it keeps the rule for $address"
 done
 echo "ok: the run names the rules it keeps for open sessions"
 expect "the open session is still the same one, and works" "$before" "$(in_session)"
@@ -151,18 +143,17 @@ expect "ufw still blocks" blocked "$(port 8081)"
 echo "--- The session ends, so the rule goes, and new connections fail"
 tests/target/from-lan ssh -S "$session" -O exit "root@$TARGET_ADDRESS"
 timeout 15 bash -c "$(declare -f sessions_from); while [ \"\$(sessions_from $client)\" != 0 ]; do sleep 0.2; done" \
-  || { echo "A session from $client is still open"; exit 1; }
+  || fail "A session from $client is still open"
 
 # The timer has to outlast the role's own attempt to connect, which gives up
 # after 30 seconds. If ufw went off during it, the attempt would succeed.
 if firewall_from_lan locked-out "$new_lan" -e ufw_rules_rollback_after=60s; then
-  echo "FAILED: the run succeeded although new SSH connections are blocked"
-  exit 1
+  fail "the run succeeded although new SSH connections are blocked"
 fi
 expect "Ansible's own connection held, so the run got as far as its check" "" \
   "$(grep '^unreachable' "$TARGET_STATE/locked-out.tsv" || true)"
 grep -qF "connect to host $TARGET_ADDRESS port 22: Connection timed out" "$TARGET_STATE/locked-out.log" \
-  || { echo "FAILED: the run failed, but not because a new SSH connection was blocked"; exit 1; }
+  || fail "the run failed, but not because a new SSH connection was blocked"
 echo "ok: the run fails because a new SSH connection is blocked"
 expect "the client is locked out" blocked "$(port 22)"
 expect "ufw is still on" active "$(ufw_is)"

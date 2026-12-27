@@ -21,15 +21,13 @@ fi
 for run in "${runs[@]}"; do
   playbook "$run" site.yml --tags "$1" "${skip[@]}"
   if ! grep -qvP '\tGathering Facts$' "$TARGET_STATE/$run.tsv"; then
-    echo "site.yml has nothing to do for the tags $1"
-    exit 1
+    fail "site.yml has nothing to do for the tags $1"
   fi
 done
 
 if [ "${runs[-1]}" = apply-again ]; then
   if grep '^changed' "$TARGET_STATE/apply-again.tsv"; then
-    echo "The second run of $1 changed the tasks above"
-    exit 1
+    fail "The second run of $1 changed the tasks above"
   fi
   echo "The second run of $1 changed nothing"
 fi

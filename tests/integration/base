@@ -20,7 +20,7 @@ by_password() {
 }
 
 for user in root mark; do
-  [ "$(by_key "$user")" = "$user" ] || { echo "$user can't log in with the key"; exit 1; }
+  [ "$(by_key "$user")" = "$user" ] || fail "$user can't log in with the key"
   echo "ok: $user logs in with the key"
 done
 
@@ -30,7 +30,7 @@ done
 password=$(openssl rand -hex 16)
 echo "$password" >"$TARGET_STATE/password"
 printf '%s\n' "root:$password" "mark:$password" | sudo chpasswd
-[ "$(by_password mark)" = mark ] || { echo "mark can't log in with a password"; exit 1; }
+[ "$(by_password mark)" = mark ] || fail "mark can't log in with a password"
 echo "ok: mark logs in with a password"
 
 allow=/etc/ssh/sshd_config.d/00-allow-root.conf # read before 00-homeserver.conf
@@ -39,11 +39,10 @@ sudo systemctl restart ssh
 root=$(by_password root) || true
 sudo rm "$allow"
 sudo systemctl restart ssh
-[ "$root" = root ] || { echo "root can't log in with a password even when sshd allows it, so this test proves nothing"; exit 1; }
+[ "$root" = root ] || fail "root can't log in with a password even when sshd allows it, so this test proves nothing"
 
 if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
-  echo "root was not refused with the right password: $output"
-  exit 1
+  fail "root was not refused with the right password: $output"
 fi
 echo "ok: root is refused with the right password, and gets in when sshd allows it"
 
@@ -52,9 +51,9 @@ echo "ok: root is refused with the right password, and gets in when sshd allows 
 upgrades() { sudo find /var/log/unattended-upgrades /var/log/apt -type f -printf '%p %T@ %s\n' | sort; }
 before=$(upgrades)
 sudo systemctl start apt-daily-upgrade.service
-[ "$(upgrades)" = "$before" ] || { echo "apt-daily-upgrade.service started a real upgrade"; exit 1; }
-[ "$(systemctl is-enabled apt-daily-upgrade.timer)" = enabled ] || { echo "The upgrade timer isn't enabled"; exit 1; }
-[ "$(systemctl is-active apt-daily-upgrade.timer)" = active ] || { echo "The upgrade timer isn't running"; exit 1; }
+[ "$(upgrades)" = "$before" ] || fail "apt-daily-upgrade.service started a real upgrade"
+[ "$(systemctl is-enabled apt-daily-upgrade.timer)" = enabled ] || fail "The upgrade timer isn't enabled"
+[ "$(systemctl is-active apt-daily-upgrade.timer)" = active ] || fail "The upgrade timer isn't running"
 echo "ok: the upgrade timer runs, and starts no real upgrade on a runner"
 
 # --- verify notices when sshd hasn't loaded its config
@@ -63,8 +62,7 @@ verify_ssh() { # verify_ssh <what this shows> <name of the run> pass|<the check 
   local got=pass
   playbook "$2" verify.yml --tags ssh \
     || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/$2.tsv")
-  [ "$got" = "$3" ] || { echo "FAILED: $1: wanted '$3', got '$got'"; exit 1; }
-  echo "ok: $1"
+  expect "$1" "$3" "$got"
 }
 reloads() { sudo journalctl -q -o cat _SYSTEMD_UNIT=ssh.service 'MESSAGE=Received SIGHUP; restarting.' | wc -l; }
 
@@ -78,7 +76,7 @@ verify_ssh "after a reload it passes" reloaded pass
 sleep 2
 sudo journalctl --quiet --rotate
 sudo journalctl --quiet --vacuum-time=1s
-[ "$(reloads)" = 0 ] || { echo "The journal still has the reload, so the next step proves nothing"; exit 1; }
+[ "$(reloads)" = 0 ] || fail "The journal still has the reload, so the next step proves nothing"
 verify_ssh "without the reload in the journal it fails" no-journal check_sshd_config_loaded
 sudo systemctl restart ssh
 verify_ssh "after a restart it passes" restarted pass
@@ -89,10 +87,6 @@ sudo systemctl reload ssh
 
 # --- A run that fails still applies what it changed
 
-expect() { # expect <what> <wanted> <got>
-  [ "$2" = "$3" ] || { echo "FAILED: $1: wanted '$2', got '$3'"; exit 1; }
-  echo "ok: $1"
-}
 # What logind itself uses, not what its files say.
 lid() {
   busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch
@@ -107,20 +101,16 @@ older_settings() {
   expect "before: root gets in with a password" root "$(by_password root)"
   expect "before: logind suspends on the lid" 's "suspend"' "$(lid)"
 }
-# How a task or handler of a run ended.
-outcome() { awk -F'\t' -v name="$2" '$4 == name {print $1}' "$TARGET_STATE/$1.tsv"; }
 
 older_settings
 # A task after the SSH and lid settings fails: a template with an unknown setting.
 if playbook failing-task site.yml --tags base -e 'base_disk_warn_percent={{ no_such_setting }}'; then
-  echo "FAILED: the run succeeded although a task failed"
-  exit 1
+  fail "the run succeeded although a task failed"
 fi
 expect "the task failed" failed "$(outcome failing-task "Warn at login when a disk is nearly full")"
 expect "logind uses the new setting" 's "ignore"' "$(lid)"
 if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
-  echo "FAILED: sshd isn't on the new setting: root gets '$output'"
-  exit 1
+  fail "sshd isn't on the new setting: root gets '$output'"
 fi
 echo "ok: sshd uses the new setting"
 verify_ssh "verify agrees" after-failing-task pass
@@ -131,8 +121,7 @@ older_settings
 echo "NoSuchSetting yes" | sudo tee "$dropin" >/dev/null
 before="$(systemctl show ssh -p MainPID --value) $(reloads)"
 if playbook broken-sshd site.yml --tags base; then
-  echo "FAILED: the run succeeded although sshd's config is broken"
-  exit 1
+  fail "the run succeeded although sshd's config is broken"
 fi
 expect "the check rejected the config" failed "$(outcome broken-sshd "Check sshd configuration")"
 expect "sshd was not reloaded" skipped "$(outcome broken-sshd "Reload ssh service")"

@@ -80,7 +80,7 @@ def main(tags, verify, list_file, results, left_out=""):
         print(f"  {name}: {reasons[name]}")
     if without:
         print(f"Left out by this test ({left_out}): {', '.join(sorted(without))}")
-    print("\n".join(problems))
+    print("\n".join(f"FAILED: {problem}" for problem in problems))
     return bool(problems)
 
 
