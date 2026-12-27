@@ -4,9 +4,9 @@
 # `ufw show added` prints them, without the leading "ufw", so a declared rule
 # can be compared with what's there.
 #
-# Deleting can't cut off SSH: a stale rule that lets an open SSH session in is
-# kept (with a warning), and the deletions run under a rollback timer that
-# disables ufw unless a new SSH connection from the control node works.
+# Deleting can't cut off SSH: a stale rule is kept (with a warning) unless it
+# certainly lets no open SSH session in, and the deletions run under a rollback
+# timer that disables ufw unless a new SSH connection from the control node works.
 
 - name: Read the ufw rules ({{ ufw_rules_owner }})
   ansible.builtin.command: ufw show added
@@ -36,19 +36,21 @@
 - name: Remove stale rules ({{ ufw_rules_owner }})
   when: ufw_rules_stale | length > 0
   block:
-    - name: Find stale rules that let an open SSH session in
+    - name: Find stale rules that let an open SSH session in, or may
       ansible.builtin.script:
         cmd: "ssh_session_rules.py {{ ufw_rules_stale | to_json | quote }}"
         executable: python3
       register: ufw_rules_session
       changed_when: false
 
-    - name: Keep stale rules that let an open SSH session in
+    - name: Keep stale rules that let an open SSH session in, or may
       ansible.builtin.debug:
         msg: >-
-          Keeping {{ ufw_rules_session.stdout | from_json }}: it lets an open
-          SSH session in. Re-run from a connection the declared rules allow
-          to delete it.
+          Keeping {{ ufw_rules_session.stdout | from_json }}: each lets an open
+          SSH session in, or may do (this check can't rule it out). To delete it,
+          re-run when every open SSH session is one the declared rules allow. If
+          it is still kept then, and you don't need it, delete it by hand with
+          `ufw delete <rule>`.
       when: ufw_rules_session.stdout | from_json | length > 0
 
     - name: Delete stale rules under a rollback timer

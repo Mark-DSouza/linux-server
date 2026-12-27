@@ -125,6 +125,8 @@ GitHub Actions runs the same checks on every push, weekly on `main`, and by hand
 
 CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and the checks a runner can't pass are listed in `tests/target/skipped-checks`. Joining the tailnet is faked (`tests/target/fake/tailscale`), so CI has no Tailscale account or key; the rest of Tailscale is real. These scripts refuse to run outside CI.
 
+The `base` job also makes runs fail on purpose: a setting changed before the failure must still end up in use (see the comment in `site.yml`), a broken sshd config must never be loaded, and `verify.yml` must notice an sshd that hasn't loaded its config.
+
 The `lockout` job tests the protection against locking yourself out, from a client whose traffic really passes through ufw: a stale rule an open SSH session depends on is kept, other stale rules of the role are deleted, and when a new SSH login fails the rollback timer turns ufw off.
 
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
@@ -140,7 +142,7 @@ The `lockout` job tests the protection against locking yourself out, from a clie
 - ufw: incoming denied by default; SSH allowed from the home network `192.168.0.0/24` and in on `tailscale0` only.
 - ufw: the Incus API on 8443 is allowed from the home network and in on `tailscale0` only. Instances on `incusbr0` may reach the host only for DHCP and DNS, and may route out (NAT).
 - ufw: traffic routed in from `tailscale0` to `incusbr0` is allowed (the Tailscale subnet route, see [Reaching instances](#reaching-instances-from-wsl)); nothing is routed in from the LAN.
-- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in is kept (the run says so): re-run over a connection the declared rules allow. Rules without such a comment are not touched, but `verify.yml` flags them.
+- ufw rules are declarative: each carries its role's comment (`base: …`, `incus: …`, `tailscale: …`), and a rule a role no longer declares (an old `lan_subnet`, a port dropped from `tailscale_ufw_ports`) is deleted on the next run, under a 10-minute `ufw disable` rollback timer that's cancelled once a new SSH login works. A stale rule that lets an open SSH session in, or may do as far as the run can tell, is kept (the run says so): re-run when every open session is one the declared rules allow. A rule the run can't judge, such as one for an application profile (`allow OpenSSH`), stays until you delete it by hand with `ufw delete <rule>`. Rules without such a comment are not touched, but `verify.yml` flags them.
 - Garage S3 (`10.77.0.10:3900`): no host port; reachable on `incusbr0` and through the Tailscale subnet route only (see [Garage](#garage-s3)).
 
 ## Tailscale
@@ -153,7 +155,7 @@ The `lockout` job tests the protection against locking yourself out, from a clie
 2. Install Tailscale on Windows (<https://tailscale.com/download/windows>) and sign in. WSL routes through the Windows client, so nothing is needed inside WSL; MagicDNS names resolve in WSL through Windows.
 3. Admin console → Settings → Keys → **Generate auth key** (one-off, not reusable, not ephemeral). Put it in Vault as `vault_tailscale_authkey` with `ansible-vault edit inventory/group_vars/all/vault.yml`.
 4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
-   `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
+   `ansible-playbook site.yml --tags tailscale -e homeserver_address=192.168.0.62`
 5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
 6. Admin console → Machines → `homeserver` → **Edit route settings** → tick **`10.77.0.0/24`** and save, to approve the subnet route (once; see below).
 
@@ -163,7 +165,7 @@ The auth key is only used for the first login: once the node is logged in, later
 
 The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
 
-LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`. The containers are reached through the WSL `incus` client's remote, so run `ansible-playbook site.yml --tags incus -e homeserver_address=192.168.0.62` once first to point that at the LAN address too (a full run does so by itself). Don't use `-e ansible_host=…`: it also replaces the address of `db` and `garage`.
 
 ## Host settings (base role)
 
@@ -192,7 +194,7 @@ The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and set
 The role also sets up WSL as the current user (no sudo):
 
 - builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
-- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e ansible_host=192.168.0.62` points it at the LAN address until the next normal run.)
+- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e homeserver_address=192.168.0.62` points it at the LAN address until the next normal run.)
 
 The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
 

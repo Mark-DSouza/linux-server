@@ -2,8 +2,20 @@
 #   ansible-playbook site.yml
 # Apply one layer only:
 #   ansible-playbook site.yml --tags base
+#
+# Handlers apply changed settings, and a later run doesn't notify them again. So
+# they also run when something fails: with force_handlers after a failed task,
+# and with an explicit flush as the last task after a failed handler (Ansible
+# then flushes once more, which runs the handlers that are left). The run still
+# ends as failed. That goes one failure deep: after a second one in the same run
+# (a task and then a handler, or two handlers), or when the host can't be
+# reached any more, the handlers that are left are lost.
+#
+# A handler that must only run after another one, such as a config check, needs a
+# `when` on that one's result: the extra flush doesn't repeat the failed one.
 - name: Configure homeserver
   hosts: homeserver
+  force_handlers: true
   roles:
     - { role: base, tags: [base] }
     - { role: tailscale, tags: [tailscale] }
@@ -11,12 +23,17 @@
     - { role: garage, tags: [garage] }
     # The db container (and psql in WSL); Postgres inside it is the next play.
     - { role: database, tags: [database] }
+  tasks:
+    - name: Apply the settings that are still pending
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
 
 # PostgreSQL and its backups inside the db container, reached with the WSL incus client
 # (inventory group incus_instances).
 - name: Configure PostgreSQL in the db container
   hosts: db
   gather_facts: false
+  force_handlers: true
   tags: [database]
   tasks:
     - name: PostgreSQL
@@ -29,3 +46,7 @@
       ansible.builtin.import_role:
         name: pgbackrest
       tags: [pgbackrest]
+
+    - name: Apply the settings that are still pending
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
