@@ -2,7 +2,9 @@
 # Postgres can read its config without errors, so a bad setting fails
 # the run instead of leaving the cluster down.
 # `postgres -C` parses the whole config as the server would at start, and
-# fails on any bad value, while the running server is left alone.
+# fails on any bad value, while the running server is left alone. The restart
+# needs the check's result, because the handlers after a failed one still run
+# (see site.yml).
 - name: Check the PostgreSQL config before restarting
   become: true
   become_user: postgres
@@ -26,6 +28,9 @@
   ansible.builtin.systemd_service:
     name: postgresql@{{ pgbackrest_pg_version }}-main
     state: restarted
+  when:
+    - pgbackrest_pg_config_check.rc | default(1) == 0
+    - pgbackrest_pg_config_check is not failed
   listen: restart postgresql for archiving
 
 - name: Wait for PostgreSQL to accept connections
