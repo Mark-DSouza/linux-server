@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose. The fake hides the auth key in `calls`.
+set -x
+ls -l /var/lib/fake-tailscale
+cat /var/lib/fake-tailscale/calls
+systemctl status --no-pager --lines=30 tailscaled
+/usr/bin/tailscale version
+/usr/bin/tailscale status --json
+/usr/bin/tailscale debug prefs
+sysctl net.ipv4.ip_forward
+cat /etc/apt/sources.list.d/tailscale.list
+apt-cache policy tailscale

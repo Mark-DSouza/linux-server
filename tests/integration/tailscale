@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# The tailscale role on a throwaway server. The package, its apt repository, the
+# service and the firewall rules are real. Joining the tailnet is not: `tailscale
+# up` is faked (tests/target/fake/tailscale).
+#
+# Advertising the subnet uses the real command, `tailscale set`: it works while
+# logged out, which the checks of /usr/bin/tailscale below confirm.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+fail() { echo "$*"; exit 1; }
+fake=/var/lib/fake-tailscale
+awk '$1 == "vault_tailscale_authkey" {printf "%s", $2}' "$TARGET_STATE/secrets" >"$TARGET_STATE/auth-key"
+[ -s "$TARGET_STATE/auth-key" ] || fail "No auth key in the secrets"
+
+# expect_calls <what it shows> [call]...: since the last time, the role logged in
+# or changed a setting with exactly these calls.
+expect_calls() {
+  local shows=$1 calls
+  shift
+  calls=$(sudo grep -Ev '^(status|debug) ' "$fake/calls") || true
+  [ "$calls" = "$(printf '%s\n' "$@")" ] || fail "Not so: $shows. The calls were:"$'\n'"$calls"
+  sudo truncate --size 0 "$fake/calls"
+  echo "ok: $shows"
+}
+up="up --auth-key=HIDDEN --hostname=homeserver --accept-dns=false --advertise-routes=10.77.0.0/24 --timeout=120s"
+
+[ "$(ansible homeserver -m ansible.builtin.command -a 'which tailscale' | tail -n 1)" = /usr/local/bin/tailscale ] \
+  || fail "The role would use the real tailscale to join"
+
+# In a run of its own: the failed run below would lose base's pending handlers.
+tests/target/apply base
+
+# A join that fails, with a message that repeats the key.
+sudo mkdir -p -m 700 "$fake"
+sudo touch "$fake/refuse"
+if tests/target/apply tailscale; then fail "The role succeeds without joining"; fi
+[ "$(grep '^failed' "$TARGET_STATE/apply.tsv" | cut -f 4)" = "Join the tailnet with the Vault auth key" ] \
+  || fail "The role failed, but not on joining"
+if grep -qFf "$TARGET_STATE/auth-key" "$TARGET_STATE/apply.log"; then fail "A failed join prints the auth key"; fi
+expect_calls "a failed join fails the role, without printing the auth key" "$up"
+sudo rm "$fake/refuse"
+
+tests/target/apply --twice tailscale
+expect_calls "the role joins while logged out, and not again in the second run" "$up"
+sudo cmp "$fake/auth-key" "$TARGET_STATE/auth-key" || fail "The role joined with another key than the one in the Vault"
+sudo journalctl | tee "$TARGET_STATE/journal" >/dev/null
+grep -qF "Invoked with" "$TARGET_STATE/journal" || fail "Ansible's calls are not in the journal"
+if grep -qFf "$TARGET_STATE/auth-key" "$TARGET_STATE/journal"; then fail "The auth key is in the server's journal"; fi
+echo "ok: the auth key is the Vault's, and isn't in the journal"
+
+[[ $(apt-cache policy tailscale | grep -A 1 -F '***') == *https://pkgs.tailscale.com/stable/ubuntu* ]] \
+  || fail "tailscale is not from Tailscale's apt repository"
+systemctl is-enabled tailscaled
+systemctl is-active tailscaled
+echo "ok: tailscale is from its own apt repository, and its service is enabled and running"
+
+# The real node: never logged in, and advertising the subnet all the same.
+real() { sudo /usr/bin/tailscale "$@"; }
+[ "$(real status --json | jq -r .BackendState)" = NeedsLogin ] || fail "The real node is logged in"
+routes() { real debug prefs | jq -c .AdvertiseRoutes; }
+[ "$(routes)" = '["10.77.0.0/24"]' ] || fail "The real node advertises $(routes)"
+echo "ok: the real node is logged out and advertises the Incus subnet"
+
+tests/target/verify base,tailscale
+
+real set --hostname=renamed --advertise-routes=
+tests/target/apply tailscale
+expect_calls "a changed name and a missing route are corrected without joining again" \
+  "set --hostname=homeserver" "set --advertise-routes=10.77.0.0/24"
+[ "$(real debug prefs | jq -r .Hostname)" = homeserver ] || fail "The real node has another name"
+[ "$(routes)" = '["10.77.0.0/24"]' ] || fail "The real node advertises $(routes)"

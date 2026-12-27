@@ -3,8 +3,9 @@
 # Each check is a named task; a failure names the capability that broke.
 # Register each check's result as check_<name> so the summary picks it up.
 # Checks observe behaviour from the outside wherever possible.
-# A check tagged laptop_hardware needs the laptop itself, so CI skips it. CI
-# also fails unless tests/target/skipped-checks lists it.
+# A check tagged laptop_hardware needs the laptop itself, and one tagged tailnet
+# needs the real tailnet, so CI skips them. CI also fails unless
+# tests/target/skipped-checks lists them.
 
 - name: "Verify: access"
   hosts: homeserver
@@ -144,6 +145,7 @@
       failed_when: false
 
     - name: "tailscale: node is logged in and running as {{ tailscale_hostname }}"
+      tags: [tailnet]
       ansible.builtin.assert:
         that:
           - ts_status.rc == 0
@@ -158,6 +160,7 @@
       register: check_tailscale_node_up
 
     - name: "tailscale: the tailnet (from WSL/Windows) sees {{ tailscale_hostname }} online"
+      tags: [tailnet]
       delegate_to: localhost
       ansible.builtin.command:
         argv: ["{{ tailscale_local_cli }}", status, --json]
@@ -172,6 +175,7 @@
         | list | length == 0
 
     - name: "tailscale: root can SSH to the node's Tailscale address from WSL"
+      tags: [tailnet]
       delegate_to: localhost
       ansible.builtin.command: >-
         ssh {{ ssh_opts }} -o BatchMode=yes
@@ -211,6 +215,7 @@
 
     # Needs the homelab owner to approve the route in the admin console.
     - name: "tailscale: the tailnet (from WSL/Windows) routes {{ incus_bridge_subnet }} via {{ tailscale_hostname }}"
+      tags: [tailnet]
       ansible.builtin.assert:
         that: >-
           (check_tailnet_sees_homeserver.stdout | default('{}', true) | from_json).Peer | default({}) | dict2items
