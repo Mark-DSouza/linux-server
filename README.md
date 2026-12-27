@@ -151,7 +151,7 @@ CI also applies roles for real, to a GitHub runner that stands in for the server
 2. Install Tailscale on Windows (<https://tailscale.com/download/windows>) and sign in. WSL routes through the Windows client, so nothing is needed inside WSL; MagicDNS names resolve in WSL through Windows.
 3. Admin console → Settings → Keys → **Generate auth key** (one-off, not reusable, not ephemeral). Put it in Vault as `vault_tailscale_authkey` with `ansible-vault edit inventory/group_vars/all/vault.yml`.
 4. Bootstrap over the LAN, since the node isn't on the tailnet yet:
-   `ansible-playbook site.yml --tags tailscale -e ansible_host=192.168.0.62`
+   `ansible-playbook site.yml --tags tailscale -e homeserver_address=192.168.0.62`
 5. Admin console → Machines → `homeserver` → **Disable key expiry**, so the server doesn't drop off the tailnet after 180 days.
 6. Admin console → Machines → `homeserver` → **Edit route settings** → tick **`10.77.0.0/24`** and save, to approve the subnet route (once; see below).
 
@@ -161,7 +161,7 @@ The auth key is only used for the first login: once the node is logged in, later
 
 The inventory uses the full MagicDNS name `homeserver.tail1a72b9.ts.net`, not plain `homeserver`, so a `Host homeserver` entry in `~/.ssh/config` pointing at the LAN address can't send Ansible over the LAN. Both resolve from WSL. To make `ssh root@homeserver` itself go over Tailscale, set that entry's `HostName` to `homeserver.tail1a72b9.ts.net`.
 
-LAN fallback (Tailscale down): add `-e ansible_host=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`.
+LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `ansible-playbook` command, or `ssh root@192.168.0.62`. The containers are reached through the WSL `incus` client's remote, so run `ansible-playbook site.yml --tags incus -e homeserver_address=192.168.0.62` once first to point that at the LAN address too (a full run does so by itself). Don't use `-e ansible_host=…`: it also replaces the address of `db` and `garage`.
 
 ## Host settings (base role)
 
@@ -190,7 +190,7 @@ The `incus` role installs Incus from Ubuntu's archive (6.0 LTS on 26.04) and set
 The role also sets up WSL as the current user (no sudo):
 
 - builds the client `incus` 6.0.5 (same version as the server) with `go install` into `~/.local/bin/incus`. Incus publishes no static client binary for the 6.0 LTS series.
-- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e ansible_host=192.168.0.62` points it at the LAN address until the next normal run.)
+- asks the server for a trust token and adds the remote `homeserver` at the inventory address (`https://homeserver.tail1a72b9.ts.net:8443`), then makes it the default remote. If the address changes, the next run updates the remote's URL and keeps the trust. (Running with `-e homeserver_address=192.168.0.62` points it at the LAN address until the next normal run.)
 
 The client config and its certificate live in `~/.config/incus`, never in the repo. If the server stops trusting the client, the next `ansible-playbook site.yml --tags incus` reconnects it.
 
