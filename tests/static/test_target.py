@@ -128,24 +128,25 @@ VERIFY = [
         {"name": "rules", "command": "true", "register": "check_rules", "tags": "firewall"},
     ]},
 ]
+LISTED = "check_swap\ncheck_wifi  skipped: no Wi-Fi card\ncheck_disk\ncheck_rules\n"
 RAN = {"check_swap": "ok", "check_wifi": None, "check_disk": "ok"}
 
 
 @pytest.fixture
 def checks_ran(run, tmp_path):
-    """Judge a verify run that had these results, given the list of checks to skip."""
+    """Judge a verify run that had these results, given the list of verify's checks."""
 
-    def checks_ran(results, tags="base", skipped="check_wifi  no Wi-Fi card\n", left_out=()):
+    def checks_ran(results, tags="base", listed=LISTED, left_out=()):
         (tmp_path / "verify.yml").write_text(yaml.safe_dump(VERIFY))
-        (tmp_path / "skipped").write_text("# Skipped checks\n\n" + skipped)
+        (tmp_path / "listed").write_text("# Verify's checks\n\n" + listed)
         rows = [f"{status}\thost\t{name}\ta name\n" for name, status in results.items() if status]
         (tmp_path / "results").write_text("ok\thost\t\tGathering Facts\n" + "".join(rows))
-        return run("target/checks-ran.py", tags, "verify.yml", "skipped", "results", *left_out)
+        return run("target/checks-ran.py", tags, "verify.yml", "listed", "results", *left_out)
 
     return checks_ran
 
 
-def test_every_check_ran_except_the_listed_ones(checks_ran):
+def test_every_check_ran_except_the_skipped_ones(checks_ran):
     result = checks_ran(RAN)
     assert result.returncode == 0, result.stdout
     assert "check_wifi: no Wi-Fi card" in result.stdout
@@ -158,7 +159,7 @@ def test_a_check_that_silently_stops_running_fails(checks_ran, status):
     assert "check_disk" in result.stdout
 
 
-def test_a_listed_check_that_runs_fails(checks_ran):
+def test_a_check_listed_as_skipped_that_runs_fails(checks_ran):
     result = checks_ran(RAN | {"check_wifi": "ok"})
     assert result.returncode == 1
     assert "check_wifi" in result.stdout
@@ -168,14 +169,27 @@ def test_a_failed_check_counts_as_run(checks_ran):
     assert checks_ran(RAN | {"check_disk": "failed"}).returncode == 0
 
 
-def test_a_listed_check_that_verify_does_not_have_fails(checks_ran):
-    result = checks_ran(RAN, skipped="check_wifi  no Wi-Fi card\ncheck_gone  renamed\n")
+@pytest.mark.parametrize("line", ["check_gone\n", "check_gone  skipped: no such hardware\n"])
+@pytest.mark.parametrize("tags", ["base", "all"])
+def test_a_check_that_disappears_from_verify_fails(checks_ran, tags, line):
+    result = checks_ran(RAN | {"check_rules": "ok"} if tags == "all" else RAN, tags=tags, listed=LISTED + line)
     assert result.returncode == 1
     assert "check_gone" in result.stdout
 
 
-def test_a_listed_check_needs_a_reason(checks_ran):
-    assert checks_ran(RAN, skipped="check_wifi\n").returncode != 0
+def test_a_new_check_has_to_be_listed(checks_ran):
+    result = checks_ran(RAN, listed=LISTED.replace("check_disk\n", ""))
+    assert result.returncode == 1
+    assert "check_disk" in result.stdout
+
+
+@pytest.mark.parametrize("line", [
+    "check_wifi  no Wi-Fi card", "check_wifi  skipped:", "check_wifi  skipped", "check_swap", "wifi",
+])
+def test_a_line_that_is_not_clear_fails(checks_ran, line):
+    result = checks_ran(RAN, listed=LISTED.replace("check_wifi  skipped: no Wi-Fi card", line))
+    assert result.returncode == 1
+    assert line in result.stdout
 
 
 @pytest.mark.parametrize("tags", ["other", "firewall"])
@@ -205,6 +219,65 @@ def test_leaving_out_a_tag_no_check_has_fails(checks_ran):
 
 def test_a_tag_that_selects_no_check_fails(checks_ran):
     assert checks_ran({}, tags="bsae").returncode == 1
+
+
+# --- Verifying the target, with a fake ansible-playbook, and the real verify.yml and list of its checks
+
+LINES = [line for line in (TESTS / "target" / "verify-checks").read_text().splitlines()
+         if line and not line.startswith("#")]
+
+
+@pytest.fixture
+def verify(run, fake, tmp_path):
+    """Run tests/target/verify all; these checks fail and the others pass."""
+
+    def verify(*options, failing=(), also="", status=None):
+        state = tmp_path / "homeserver"
+        state.mkdir()
+        (state / "secrets").write_text("vault_password s3cret-value\n")
+        rows = [f"{'failed' if name in failing else 'ok'}\thost\t{name}\ta name\n"
+                for name in LINES if "skipped:" not in name]
+        (tmp_path / "rows").write_text("".join(rows))
+        fake("id", "echo runner")
+        env = fake("ansible-playbook", f"""
+            cat {tmp_path}/rows >"$TARGET_RESULTS"
+            {also}
+            exit {(2 if failing else 0) if status is None else status}""")
+        return run("target/verify", *options, "all", env=env | CI)
+
+    return verify
+
+
+def test_the_list_has_exactly_the_checks_in_verify(verify):
+    result = verify()
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_failed_check_fails(verify):
+    assert verify(failing=["check_btop"]).returncode == 1
+
+
+BROKEN = ["check_garage_service", "check_btop"]
+
+
+def test_verify_has_to_notice_a_breakage(verify):
+    result = verify("--fails", ",".join(BROKEN), failing=BROKEN)
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("failing", [[], BROKEN[:1], [*BROKEN, "check_zram_swap"]], ids=len)
+def test_verify_has_to_fail_on_exactly_the_matching_checks(verify, failing):
+    assert verify("--fails", ",".join(BROKEN), failing=failing).returncode == 1
+
+
+@pytest.mark.parametrize("how", [
+    {"status": 0},  # the summary didn't notice
+    {"status": 4},  # a host was unreachable
+    {"also": "echo password: s3cret-value"},
+    {"also": """sed -i '/check_zram_swap/d' "$TARGET_RESULTS\""""},  # another check didn't run
+], ids=str)
+def test_failing_in_another_way_is_not_noticing_a_breakage(verify, how):
+    assert verify("--fails", ",".join(BROKEN), failing=BROKEN, **how).returncode == 1
 
 
 # --- The results of a playbook run

@@ -1,0 +1,88 @@
+# Every check in verify.yml, in its order. One line each:
+#   <check>                  runs in CI
+#   <check>  skipped: <why>  CI can't run it; its task is tagged laptop_hardware or tailnet
+# tests/target/verify fails if verify.yml and this list don't have the same checks,
+# or if a check doesn't run, or runs although it is listed as skipped.
+
+# --- access
+check_root_key_login
+check_root_password_refused
+check_root_password_disabled_in_sshd
+check_mark_key_login
+check_mark_password_offered
+check_sshd_config_loaded
+check_mark_sudo
+
+# --- firewall
+check_ufw_active_default_deny
+check_ufw_ssh_lan_and_tailscale_only
+check_ufw_rules_all_declared
+
+# --- tailscale
+check_tailscale_node_up  skipped: joining the tailnet is faked
+check_tailnet_sees_homeserver  skipped: joining the tailnet is faked
+check_ssh_over_tailscale  skipped: joining the tailnet is faked
+check_tailscale_advertises_subnet
+check_ip_forwarding
+check_tailnet_routes_incus_subnet  skipped: joining the tailnet is faked
+check_ufw_allows_tailscale
+check_ufw_routes_tailscale_to_incus
+
+# --- host
+check_unattended_upgrades
+check_apt_upgrade_timer
+check_reboot_notice
+check_zram_swap
+check_lid_ignored
+check_sleep_disabled
+check_wifi_power_save_off  skipped: a runner has no Wi-Fi card
+check_wifi_power_save_at_boot  skipped: a runner has no Wi-Fi card
+check_boot_not_waiting_on_ethernet  skipped: the netplan steps are skipped, a runner has no installer netplan file
+check_ethernet_optional_dhcp  skipped: the netplan steps are skipped, a runner has no installer netplan file
+check_disk_usage_warning
+check_btop
+check_battery_conservation  skipped: a runner has no battery
+
+# --- incus
+check_incus_pool_btrfs_loop
+check_incus_bridge
+check_incus_dhcp_range
+check_incus_api_from_lan
+check_ufw_incus_lan_only
+check_incus_remote_trusted
+check_incus_remote_address
+check_incus_launch
+check_incus_exec
+check_incus_dhcp
+check_incus_listener
+check_incus_reach_from_wsl
+check_incus_egress
+check_incus_delete
+
+# --- garage
+check_garage_container
+check_garage_data_on_volume
+check_garage_service
+check_garage_buckets
+check_garage_s3_round_trip
+check_garage_pgbackrest_key
+check_garage_s3_from_incus_network
+check_garage_not_on_host
+check_garage_admin_closed
+
+# --- database
+check_db_container
+check_db_fixed_address
+check_db_data_on_volume
+check_db_psql_from_wsl
+check_db_roles_log_in
+check_db_wrong_password_refused
+check_db_hba_scram_from_allowed_networks
+
+# --- pgbackrest
+check_pgbackrest_archiving_healthy
+check_pgbackrest_timer_active
+check_pgbackrest_retention
+check_pgbackrest_backup_in_garage
+check_pgbackrest_point_in_time_restore
+check_pgbackrest_scratch_cleaned_up

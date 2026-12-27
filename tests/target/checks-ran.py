@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""checks-ran.py <tags> <verify.yml> <skipped-checks> <results> [<left out tags>]
+"""checks-ran.py <tags> <verify.yml> <verify-checks> <results> [<left out tags>]
 
 Fail unless a verify run with these tags ran exactly the checks it should: all
-that verify.yml has for the tags, except those listed in skipped-checks. A check
-is a task that registers a check_<name> variable, as verify's summary has it.
+that verify.yml has for the tags, except those that verify-checks lists as
+skipped. A check is a task that registers a check_<name> variable, as verify's
+summary has it. Also fail unless verify.yml and verify-checks have the same
+checks, whatever the tags, so that none can disappear unnoticed.
 Checks with a left out tag must not run: the test didn't apply what they check.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -27,7 +30,22 @@ def checks(tasks, tags):
             yield from checks(task.get(part, []), own)
 
 
-def main(tags, verify, skipped, results, left_out=""):
+def read_list(path):
+    """Every listed check, with why it is skipped (None if it runs)."""
+    listed = {}
+    for line in Path(path).read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        entry = re.fullmatch(r"(check_\w+)(?: +skipped: +(\S.*))?", line)
+        if not entry:
+            sys.exit(f"{path}: this line is not '<check>' or '<check>  skipped: <why>': {line}")
+        if entry[1] in listed:
+            sys.exit(f"{path} has this check twice: {entry[1]}")
+        listed[entry[1]] = entry[2]
+    return listed
+
+
+def main(tags, verify, list_file, results, left_out=""):
     wanted = as_set(tags)
     unwanted = as_set(left_out) - {""}
     every = [
@@ -38,21 +56,17 @@ def main(tags, verify, skipped, results, left_out=""):
     without = {name for name, own in every if name in selected and own & unwanted}
     selected -= without
 
-    reasons = {}
-    for line in Path(skipped).read_text().splitlines():
-        if line.strip() and not line.startswith("#"):
-            name, *reason = line.split(maxsplit=1)
-            if not reason:
-                sys.exit(f"{skipped}: give a reason for skipping {name}")
-            reasons[name] = reason[0]
+    listed = read_list(list_file)
+    reasons = {name: why for name, why in listed.items() if why}
+    names = {name for name, _ in every}
 
     rows = [line.split("\t") for line in Path(results).read_text().splitlines()]
     ran = {row[2] for row in rows if row[2].startswith("check_") and row[0] != "skipped"}
 
-    problems = [f"{name} is in {skipped}, but {verify} has no such check"
-                for name in sorted(reasons.keys() - {name for name, _ in every})]
-    problems += [f"{name} is in {skipped}, but it ran" for name in sorted(ran & reasons.keys())]
-    problems += [f"{name} did not run, and {skipped} doesn't list it"
+    problems = [f"{name} is in {list_file}, but {verify} has no such check" for name in sorted(listed.keys() - names)]
+    problems += [f"{name} is in {verify}, but not in {list_file}: add it there" for name in sorted(names - listed.keys())]
+    problems += [f"{name} ran, but {list_file} lists it as skipped" for name in sorted(ran & reasons.keys())]
+    problems += [f"{name} did not run, and {list_file} doesn't list it as skipped"
                  for name in sorted(selected - ran - reasons.keys())]
     problems += [f"{name} ran, but is not one of {verify}'s checks for {tags}"
                  for name in sorted(ran - selected - reasons.keys())]

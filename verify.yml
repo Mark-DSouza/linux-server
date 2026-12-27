@@ -3,9 +3,9 @@
 # Each check is a named task; a failure names the capability that broke.
 # Register each check's result as check_<name> so the summary picks it up.
 # Checks observe behaviour from the outside wherever possible.
-# A check tagged laptop_hardware needs the laptop itself, and one tagged tailnet
-# needs the real tailnet, so CI skips them. CI also fails unless
-# tests/target/skipped-checks lists them.
+# Add each check to tests/target/verify-checks too, or CI fails. One that needs the
+# laptop itself (tagged laptop_hardware) or the real tailnet (tagged tailnet) is
+# skipped in CI, and its line there says why.
 
 - name: "Verify: access"
   hosts: homeserver

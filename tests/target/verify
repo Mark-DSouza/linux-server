@@ -1,19 +1,42 @@
 #!/usr/bin/env bash
-# Run verify.yml's checks for some layers against the test target:
-#   tests/target/verify [--skip <tags>] <tags>
-# --skip leaves out the checks with these tags, for a test that applied its layer
-# without that part. Fails if a check fails, or if any other check is skipped that
-# skipped-checks doesn't list.
+# Run verify.yml's checks for some layers (or all) against the test target:
+#   tests/target/verify [--skip <tags>] [--fails <checks>] <tags>
+# Fails if a check fails, or if the checks that ran are not those that
+# verify-checks says. --skip leaves out the checks with these tags, for a test that
+# applied its layer without that part. --fails is for a test that broke something:
+# exactly these checks (check_a,check_b) have to fail, and all others to pass.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 skip=
-if [ "$1" = --skip ]; then
-  skip=$2
+fails=
+while [ $# -gt 1 ]; do
+  case $1 in
+    --skip) skip=$2 ;;
+    --fails) fails=$2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
   shift 2
-fi
+done
+sorted() { tr ',' '\n' | sort -u | paste -sd ,; }
 
 status=0
-playbook verify verify.yml --tags "$1" --skip-tags "laptop_hardware,tailnet${skip:+,$skip}" || status=1
-tests/target/checks-ran.py "$1" verify.yml tests/target/skipped-checks "$TARGET_STATE/verify.tsv" ${skip:+"$skip"} || status=1
+result=0
+playbook verify verify.yml --tags "$1" --skip-tags "laptop_hardware,tailnet${skip:+,$skip}" || result=$?
+tests/target/checks-ran.py "$1" verify.yml tests/target/verify-checks "$TARGET_STATE/verify.tsv" ${skip:+"$skip"} || status=1
+
+if [ -z "$fails" ]; then
+  [ "$result" -eq 0 ] || status=1
+else
+  wanted=$(sorted <<<"$fails")
+  failed=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/verify.tsv" | sorted)
+  # 2 is Ansible's status when a task failed, here verify's summary. Anything else
+  # is another problem, such as an unreachable host or a secret in the output.
+  if [ "$result" -eq 2 ] && [ "$failed" = "$wanted" ]; then
+    echo "ok: verify fails on exactly $wanted"
+  else
+    echo "FAILED: verify should fail on exactly $wanted. Failed: ${failed:-none} (status $result)"
+    status=1
+  fi
+fi
 exit "$status"
