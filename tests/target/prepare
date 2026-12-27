@@ -31,7 +31,13 @@ sudo touch /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer
 # role sets up itself.
 sudo swapoff --all
 for zram in /dev/zram*; do
-  [ ! -e "$zram" ] || sudo zramctl --reset "$zram"
+  [ -e "$zram" ] || continue
+  # Just after swapoff something (probably udev) can still have it open.
+  for try in {1..10}; do
+    ! sudo zramctl --reset "$zram" || break
+    [ "$try" -lt 10 ] || exit 1
+    sleep 1
+  done
 done
 # Docker drops forwarded traffic, so Incus instances would have no internet. At
 # this point only Docker has rules in these tables, and ufw is still off.
@@ -66,6 +72,10 @@ sudo ip link set lan0 up
 sudo ip -n lan-client address add 198.51.100.100/24 dev eth0
 sudo ip -n lan-client link set eth0 up
 sudo ip -n lan-client link set lo up
+
+# --- No real tailnet: `tailscale up` is faked, in every job, so a throwaway auth
+# key is never sent to Tailscale. The rest of the command is the package's own.
+sudo install -m 755 tests/target/fake/tailscale /usr/local/bin/tailscale
 
 # --- SSH as root with the control node's key, as after the README's bootstrap.
 ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519

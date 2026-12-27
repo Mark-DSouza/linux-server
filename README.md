@@ -123,7 +123,7 @@ The unit tests need no server either:
 
 GitHub Actions runs the same checks on every push, weekly on `main`, and by hand (Actions → CI → Run workflow). `ci-ok` is the check to look at: it's green only if every other job succeeded. It doesn't block merging.
 
-CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and the checks a runner can't pass are listed in `tests/target/skipped-checks`. These scripts refuse to run outside CI.
+CI also applies roles for real, to a GitHub runner that stands in for the server with throwaway secrets (`tests/integration/`, one job per layer): each role is applied twice, the second run must change nothing, and `verify.yml` must pass. The few settings that differ are in `inventory/group_vars/ci.yml`, and the checks a runner can't pass are listed in `tests/target/skipped-checks`. Joining the tailnet is faked (`tests/target/fake/tailscale`), so CI has no Tailscale account or key; the rest of Tailscale is real. These scripts refuse to run outside CI.
 
 - **Add a check:** put an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **Add a template:** add a test with its `@template("<role>/<file>")` mark to `tests/unit/test_templates.py`. A template without one fails the suite. If it uses a variable that the role's tasks set from what they find on the server, give it a value in `FOUND_ON_SERVER` in `tests/unit/render.py`.
