@@ -159,7 +159,7 @@ class Renderer:
             "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json",
         }
         run = subprocess.run(
-            ["ansible-playbook", "-i", "inventory", "site.yml", "-e", json.dumps(variables)],
+            ["ansible-playbook", "-i", "inventory/hosts.yml", "site.yml", "-e", json.dumps(variables)],
             cwd=self.root, env=env, text=True, check=False, capture_output=True,
         )
         assert run.returncode == 0, run.stdout + run.stderr
