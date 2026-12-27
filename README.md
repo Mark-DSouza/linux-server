@@ -397,7 +397,32 @@ incus exec db -- systemctl start postgresql@18-main
 incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
 ```
 
-`--delta` reuses the files that are already right instead of emptying the data directory first. If the data volume itself is gone, recreate it with `ansible-playbook site.yml --tags database`, stop Postgres, empty `/var/lib/postgresql/18/main` and restore without `--delta`. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+`--delta` reuses the files that are already right instead of emptying the data directory first. To restore an older backup, add `--set=<label>` (labels from `pgbackrest info`).
+
+### Restore after losing the `db-data` volume
+
+1. Make a new container and volume. This run is **expected to fail** at "Check the repository and WAL archiving", with `ERROR: [028]: backup and archive info files exist but do not match the database`: the new, empty cluster isn't the one in the backups. The backups are left alone.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ```
+
+2. Replace the empty cluster with the latest backup and all archived WAL:
+
+   ```bash
+   incus exec db -- systemctl stop postgresql@18-main
+   incus exec db -- find /var/lib/postgresql/18/main -mindepth 1 -delete
+   incus exec db -- runuser -u postgres -- pgbackrest --stanza=main restore
+   incus exec db -- systemctl start postgresql@18-main
+   incus exec db -- runuser -u postgres -- psql -XAtc 'select pg_is_in_recovery()'   # f once replay is done
+   ```
+
+3. Apply the role again. The first run stopped before it installed the nightly backup timer, so without this there are no new backups.
+
+   ```bash
+   ansible-playbook site.yml --tags database
+   ansible-playbook verify.yml --tags database
+   ```
 
 ### Point-in-time restore
 
