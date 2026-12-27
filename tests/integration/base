@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The base role on a throwaway server: it applies, a second run changes nothing,
-# verify accepts it, and logins work as the README says.
+# verify accepts it, and logins work as the README says. verify notices when sshd
+# hasn't loaded its config.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -44,3 +45,33 @@ if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; th
   exit 1
 fi
 echo "ok: root is refused with the right password, and gets in when sshd allows it"
+
+# --- verify notices when sshd hasn't loaded its config
+
+verify_ssh() { # verify_ssh <what this shows> <name of the run> pass|<the check that must fail>
+  local got=pass
+  playbook "$2" verify.yml --tags ssh \
+    || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/$2.tsv")
+  [ "$got" = "$3" ] || { echo "FAILED: $1: wanted '$3', got '$got'"; exit 1; }
+  echo "ok: $1"
+}
+reloads() { sudo journalctl -q -o cat _SYSTEMD_UNIT=ssh.service 'MESSAGE=Received SIGHUP; restarting.' | wc -l; }
+
+dropin=/etc/ssh/sshd_config.d/50-test.conf
+echo "MaxAuthTries 5" | sudo tee "$dropin" >/dev/null
+verify_ssh "a config file that changed without a reload fails" changed check_sshd_config_loaded
+sudo systemctl reload ssh
+verify_ssh "after a reload it passes" reloaded pass
+
+# The reload happened, but nothing proves it any more.
+sleep 2
+sudo journalctl --quiet --rotate
+sudo journalctl --quiet --vacuum-time=1s
+[ "$(reloads)" = 0 ] || { echo "The journal still has the reload, so the next step proves nothing"; exit 1; }
+verify_ssh "without the reload in the journal it fails" no-journal check_sshd_config_loaded
+sudo systemctl restart ssh
+verify_ssh "after a restart it passes" restarted pass
+
+sudo rm "$dropin"
+verify_ssh "a config file that was removed without a reload fails" removed check_sshd_config_loaded
+sudo systemctl reload ssh
