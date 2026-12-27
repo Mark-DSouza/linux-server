@@ -44,3 +44,13 @@ if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; th
   exit 1
 fi
 echo "ok: root is refused with the right password, and gets in when sshd allows it"
+
+# The daily upgrade is due on a runner. If the timer really started one during a
+# job, it would hold the apt lock for minutes (see tests/target/prepare).
+upgrades() { sudo find /var/log/unattended-upgrades /var/log/apt -type f -printf '%p %T@ %s\n' | sort; }
+before=$(upgrades)
+sudo systemctl start apt-daily-upgrade.service
+[ "$(upgrades)" = "$before" ] || { echo "apt-daily-upgrade.service started a real upgrade"; exit 1; }
+[ "$(systemctl is-enabled apt-daily-upgrade.timer)" = enabled ] || { echo "The upgrade timer isn't enabled"; exit 1; }
+[ "$(systemctl is-active apt-daily-upgrade.timer)" = active ] || { echo "The upgrade timer isn't running"; exit 1; }
+echo "ok: the upgrade timer runs, and starts no real upgrade on a runner"
