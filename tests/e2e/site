@@ -90,11 +90,21 @@ verify_fails check_garage_service check_garage_buckets check_garage_s3_round_tri
 in_instance garage systemctl start garage
 in_instance db rm /etc/pgbackrest/conf.d/test.conf
 
-echo "--- Broken: the nightly backup timer is disabled, and there is no container total"
+echo "--- Broken: no nightly backup timer, no container total, no process limits, and no host reserve for the services"
 total=$(~/.local/bin/incus project get homeserver:default limits.memory)
 in_instance db systemctl disable --now pgbackrest-backup.timer
 ~/.local/bin/incus project unset homeserver:default limits.memory
-verify_fails check_pgbackrest_timer_active check_incus_container_total check_incus_refuses_too_large
+~/.local/bin/incus profile unset homeserver:default limits.processes
+~/.local/bin/incus config unset homeserver:db limits.processes
+# The services keep theirs, but without their parent's it does nothing.
+sudo mv /etc/systemd/system/system.slice.d "$TARGET_STATE/system.slice.d"
+sudo systemctl daemon-reload
+verify_fails check_pgbackrest_timer_active check_incus_container_total check_incus_refuses_too_large \
+  check_incus_process_limits check_incus_default_limits check_db_container check_host_memory_protected check_host_cpu_first
+sudo mv "$TARGET_STATE/system.slice.d" /etc/systemd/system/system.slice.d
+sudo systemctl daemon-reload
+~/.local/bin/incus config set homeserver:db limits.processes=1000
+~/.local/bin/incus profile set homeserver:default limits.processes=500
 ~/.local/bin/incus project set homeserver:default "limits.memory=$total"
 in_instance db systemctl enable --now pgbackrest-backup.timer
 

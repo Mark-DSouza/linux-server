@@ -8,9 +8,9 @@
   check_mode: false
   failed_when: false
 
-- name: Read the default profile's memory cap
-  ansible.builtin.command: incus profile get default limits.memory
-  register: incus_default_memory_now
+- name: Read the default profile
+  ansible.builtin.command: incus query /1.0/profiles/default
+  register: incus_default_profile_now
   changed_when: false
   check_mode: false
 
@@ -54,13 +54,16 @@
       container, or lower host_reserve_memory. A cap can't be a percentage, because Incus can't add those up.
     quiet: true
 
+# The preseed is merged into the profile, so settings that it doesn't have stay.
 - name: Initialise Incus from the preseed
+  vars:
+    limits_now: "{{ (incus_default_profile_now.stdout | from_json).config }}"
   ansible.builtin.command: incus admin init --preseed
   args:
     stdin: "{{ lookup('ansible.builtin.template', 'preseed.yaml.j2') }}"
   when: >-
     incus_preseed is changed or incus_pool_show.rc != 0
-    or incus_default_memory_now.stdout != incus_default_memory
+    or limits_now | combine(incus_default_limits) != limits_now
   changed_when: true
 
 - name: Set the container total

@@ -18,7 +18,9 @@ storage_pools:
 profiles:
   - name: default
     config:
-      limits.memory: {{ incus_default_memory }}
+{% for key, value in incus_default_limits.items() %}
+      {{ key }}: "{{ value }}"
+{% endfor %}
     devices:
       root:
         type: disk

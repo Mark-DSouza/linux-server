@@ -5,7 +5,8 @@
 # is rebuilt, after Garage and Postgres are killed or can't start (service-restart),
 # and after both containers restart for new settings (container-restart).
 # Settings that Postgres rejects never cause a restart, verify notices settings that
-# aren't in use, and the next run applies them. Last, short load tests (loadtest).
+# aren't in use, and the next run applies them. Then come short load tests (loadtest).
+# Last, the host reserve is applied to this server and put under load (host-reserve).
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -107,3 +108,7 @@ verify_settings "verify accepts it then" pass
 # --- Load tests
 
 tests/integration/loadtest
+
+# --- The host reserve, with all of this running
+
+tests/integration/host-reserve
