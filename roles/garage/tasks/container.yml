@@ -38,7 +38,7 @@
 # user.needs_restart is ours: it's set together with each setting that needs a
 # restart (all but incus_live_settings), and stays until the restart below is
 # done, also if this run is cut off.
-- name: Set the memory limit, autostart and nesting
+- name: Set the limits, autostart and nesting
   vars:
     current: "{{ (garage_instance_now.stdout | from_json).config }}"
   ansible.builtin.command: >-

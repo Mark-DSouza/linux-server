@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose: who gets the memory and the CPU.
+set -x
+findmnt --noheadings --output OPTIONS /sys/fs/cgroup
+grep . /sys/fs/cgroup/*/{memory.min,memory.current,cpu.weight,pids.max,pids.current}
+grep . /sys/fs/cgroup/system.slice/*.service/memory.min | grep -v ':0$'
+find /sys/fs/cgroup/user.slice -name memory.min -exec grep -H . {} +
+systemctl cat system.slice user.slice init.scope ssh.service incus.service
+grep -E '^(oom_kill|pswpin|pswpout) ' /proc/vmstat

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The incus role on a throwaway server, on top of base: it applies, a second run
 # changes nothing, and verify launches, uses and deletes a container. Containers
-# stay within their memory cap, and together within the container total.
+# stay within their memory cap and their process limit, and together within the
+# container total.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -60,6 +61,36 @@ expect "the other container carries on" "active 0" "$(in_instance large systemct
 expect "the host's services carry on" "$before" "$(services)"
 take_400_mib large || fail "The larger cap doesn't leave room for 400 MiB"
 echo "ok: with the larger cap the same process has enough"
+
+# A fork bomb: it starts processes until that fails, says how many it has, and keeps them.
+# In the container with the larger cap, so that memory isn't what stops it.
+in_instance large python3 -c '
+import os, signal
+count = 1
+while True:
+    try:
+        child = os.fork()
+    except OSError:
+        break
+    if not child:
+        signal.pause()
+    count += 1
+print(count, flush=True)
+signal.pause()' </dev/null >"$TARGET_STATE/fork-bomb" &
+for try in {1..60}; do
+  [ ! -s "$TARGET_STATE/fork-bomb" ] || break
+  [ "$try" -lt 60 ] || fail "The fork bomb doesn't reach a limit"
+  sleep 1
+done
+count=$(<"$TARGET_STATE/fork-bomb")
+bombed=/sys/fs/cgroup/lxc.payload.large
+expect "its container has the default process limit" 500 "$(cat $bombed/pids.max)"
+{ [ "$count" -ge 400 ] && [ "$(sed -n 's/^max //p' $bombed/pids.events)" -ge 1 ]; } \
+  || fail "Something else stopped the fork bomb, at $count processes"
+echo "ok: the fork bomb stops at that limit, with $count processes of its own"
+expect "the other container still starts processes" "active started" \
+  "$(in_instance hog systemctl is-active bystander) $(in_instance hog sh -c 'sleep 0 && echo started')"
+expect "so does the host, and its services carry on" "$before" "$(services)"
 
 if playbook no-fit site.yml --tags incus -e "host_reserve_memory=$((ram - 1000))MiB"; then
   fail "The run succeeded although the containers don't fit"

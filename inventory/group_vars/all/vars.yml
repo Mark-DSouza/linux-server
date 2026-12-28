@@ -92,6 +92,45 @@ host_reserve_memory: 1GiB
 # The memory cap of a container launched without one.
 incus_default_memory: 256MiB
 
+# The part of the host reserve that also stays in RAM when memory is short, in MiB.
+# It covers what these use when idle, so that logins, the network and Incus keep
+# working. Together at most half of the host reserve, because the kernel and
+# all other services need the rest.
+host_protected_services:
+  - { unit: ssh.service, memory: 16 }
+  - { unit: tailscaled.service, memory: 48 }
+  - { unit: incus.service, memory: 144 }
+  - { unit: "netplan-wpa-{{ wifi_interface }}.service", memory: 8 }
+  - { unit: wpa_supplicant.service, memory: 4 }
+  - { unit: systemd-networkd.service, memory: 8 }
+  - { unit: systemd-resolved.service, memory: 12 }
+  # A login also waits for these three.
+  - { unit: systemd-logind.service, memory: 8 }
+  - { unit: dbus.service, memory: 4 }
+  - { unit: systemd-journald.service, memory: 16 }
+# The host's groups that compete with the containers. A service gets no more than
+# its parent, system.slice, so that has what they add up to.
+host_protected_groups:
+  - { unit: init.scope, memory: 32 }   # systemd itself, which starts every login session
+  - { unit: system.slice, memory: "{{ host_protected_services | sum(attribute='memory') }}" }
+  - { unit: user.slice, memory: 64 }   # all logins together
+
+# Who goes first when the CPU is busy, as weights: with everything competing, each
+# gets CPU time in proportion to its number. An idle CPU is free for all. The host is
+# its services, and separately its logins, so each of those has this weight.
+cpu_weight_host: 1000
+db_cpu_weight: 100
+# Its guaranteed share: with 10 other containers, a quarter of what the host leaves.
+garage_cpu_weight: 50
+incus_default_cpu_weight: 5
+
+# How many processes and threads a container can have. The kernel allows about 11,700
+# in all on the laptop. systemd in a container lets each service have 15% of the
+# container's limit, so db and garage, whose work is one service, get a higher one.
+incus_default_processes: 500
+db_processes: 1000
+garage_processes: 1000
+
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
 # and the k3s defaults (10.42.0.0/16, 10.43.0.0/16).

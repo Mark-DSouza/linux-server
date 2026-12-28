@@ -1,0 +1,5 @@
+# The memory and the CPU weights are in inventory/group_vars/all/vars.yml, because
+# verify checks them too.
+
+# Where the drop-ins go. Only the unit test changes it.
+host_reserve_unit_directory: /etc/systemd/system
