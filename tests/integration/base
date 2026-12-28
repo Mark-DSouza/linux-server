@@ -3,7 +3,9 @@
 # verify accepts it, and logins work as the README says. verify notices when sshd
 # hasn't loaded its config. A run that fails still applies the settings it changed,
 # but never a broken sshd config. The purge stops before it removes a package that
-# it shouldn't.
+# it shouldn't. systemd feeds a real watchdog (the kernel's), which replaces a driver
+# without hardware, and verify notices if it's off. It never fires here: that would
+# restart the runner.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -171,3 +173,37 @@ expect "the other handlers ran: logind uses the new setting" 's "ignore"' "$(lid
 sudo rm "$dropin"
 sudo systemctl reload ssh
 verify_ssh "without the broken file, a reload is enough" repaired pass
+
+# --- The watchdog. Last, because verify waits for its timer, which starts it 5 minutes after a boot.
+
+watchdog() { cat /sys/class/watchdog/watchdog0/{state,identity,timeout} 2>/dev/null | paste -sd ' '; }
+verify_watchdog() { # verify_watchdog <what this shows> <name of the run> pass|<the checks that must fail> [<arguments>]
+  local got=pass
+  playbook "$2" verify.yml --tags watchdog "${@:4}" \
+    || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/$2.tsv" | sort | paste -sd ,)
+  expect "$1" "$3" "$got"
+}
+running="active Software Watchdog 180"
+expect "systemd runs the watchdog" "$running" "$(watchdog)"
+
+# As when systemd itself is updated.
+sudo systemctl daemon-reexec
+for _ in {1..10}; do
+  [ "$(watchdog)" != "$running" ] || break
+  sleep 1
+done
+expect "a new systemd keeps feeding it" "$running" "$(watchdog)"
+
+# As the README says.
+sudo systemctl disable --now homeserver-watchdog.timer
+sudo systemctl stop homeserver-watchdog.service
+expect "it can be turned off" "" "$(watchdog)"
+verify_watchdog "verify notices that it's off" watchdog-off check_watchdog_driver,check_watchdog_fed
+# No setting changed, so this only turns the timer on, which starts the watchdog.
+playbook watchdog-on site.yml --tags watchdog || fail "the role doesn't turn the watchdog on again"
+verify_watchdog "the role turns it on again" watchdog-on-again pass
+
+# The laptop's driver. A runner doesn't have its chip.
+playbook no-hardware site.yml --tags watchdog -e watchdog_driver=sp5100_tco || fail "a driver without hardware fails the run"
+expect "the kernel's watchdog takes the place of a driver without hardware" "$running" "$(watchdog)"
+verify_watchdog "verify notices that it isn't the chosen driver" not-chosen check_watchdog_driver -e watchdog_driver=sp5100_tco
