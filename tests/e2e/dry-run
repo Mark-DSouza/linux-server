@@ -18,12 +18,15 @@ state() {
   # Of /usr/local only what a server has: a runner also has SDKs there, a minute's worth of files.
   sudo find /etc /root/.ssh /usr/local/{bin,sbin,etc} /usr/share/keyrings /var/cache/homeserver "${files[@]}" | sort
   find ~/.aws ~/.config ~/.local "${files[@]}" | sort
+  dpkg-query --show
   sudo ufw show added
   sudo tailscale debug prefs | jq --compact-output .AdvertiseRoutes
   incus remote list --format csv
   systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
     ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
   systemctl list-units --all --plain --no-legend 'homeserver-*'
+  incus project get homeserver:default limits.memory
+  incus profile get homeserver:default limits.memory
   for instance in garage db; do
     incus config show "homeserver:$instance"
     in_instance "$instance" find /etc /usr/local "${files[@]}" | sort
@@ -62,7 +65,10 @@ echo "--- Settings that an older version could have left behind"
 
 # base and ufw_rules. The second rule lets Ansible's own session in.
 echo "# old" | sudo tee --append /etc/ssh/sshd_config.d/00-homeserver.conf /etc/systemd/zram-generator.conf >/dev/null
-sudo rm /etc/apt/apt.conf.d/52homeserver-unattended-upgrades
+sudo rm /etc/apt/apt.conf.d/52homeserver-unattended-upgrades /etc/sysctl.d/60-homeserver-panic.conf
+echo "# old" | sudo tee --append /etc/systemd/system/homeserver-watchdog.service >/dev/null
+sudo apt-get -qq install bolt >/dev/null
+sudo apt-mark auto lvm2 >/dev/null
 sudo ufw allow 8081/tcp comment 'base: no longer declared'
 sudo ufw allow from "$TARGET_ADDRESS" to any port 22 proto tcp comment 'base: SSH, no longer declared'
 # tailscale
@@ -72,10 +78,12 @@ sudo rm /etc/sysctl.d/60-homeserver-forwarding.conf
 sudo tailscale set --advertise-routes=
 # incus
 echo "# old" | sudo tee --append /etc/incus/preseed.yaml >/dev/null
+incus project unset homeserver:default limits.memory
 incus remote switch local
 # garage. The lines next to the secrets change, so that a diff would show them.
 incus config set homeserver:garage boot.autostart=false
 in_instance garage sed -i 's/^\(rpc_secret\|admin_token\) = .*/&\n# old/' /etc/garage.toml
+in_instance garage sh -c "echo '# old' >>/etc/systemd/system/garage.service.d/restart.conf"
 rm ~/.aws/credentials
 # database, with a bucket, a key and a database that are new in this version
 incus config set homeserver:db limits.memory=400MiB
@@ -83,6 +91,7 @@ rm ~/.local/bin/psql
 conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
 in_db sed -i 's/^max_connections = .*/max_connections = 20/' "$conf_d/10-homeserver.conf"
 in_db sh -c "echo '# old' >>${conf_d%/conf.d}/pg_hba.conf"
+in_db sh -c "echo '# old' | tee --append /etc/systemd/system/postgresql@*.service.d/restart.conf >/dev/null"
 { echo "vault_garage_photos_key_id GK$(openssl rand -hex 12)"
   echo "vault_garage_photos_secret_key $(openssl rand -hex 32)"
   echo "vault_db_password_shop $(openssl rand -hex 16)"; } >>"$TARGET_STATE/secrets"
@@ -127,6 +136,10 @@ changed: Configure zram swap
 changed: Stop zram swap
 would run: Reset the zram device
 changed: Never restart automatically after upgrades
+changed: Purge the packages that the server doesn't use
+changed: Install the watchdog units
+changed: Restart the watchdog
+changed: Restart after a kernel panic
 would run: Schedule ufw disable in 10min in case SSH is cut off
 would run: Delete stale rules (allow 8081/tcp comment 'base: no longer declared')
 would run: Cancel the rollback timer
@@ -136,23 +149,25 @@ would run: Advertise 10.77.0.0/24
 would run: Add the declared ufw rules (tailscale) (allow in on tailscale0 to any port 8443 proto tcp comment 'tailscale: Incus API/UI')
 changed: Write the Incus preseed
 would run: Initialise Incus from the preseed
+would run: Set the container total
 would run: Make homeserver the WSL client's default remote
 would run: Set the memory limit, autostart and nesting (boot.autostart=true)
 would run: Restart garage for its new settings
 changed: Write /etc/garage.toml
+changed: Restart garage.service when it dies
 changed: Restart garage
 would run: Create missing buckets
 would run: Import new keys with their IDs and secrets from Vault
 would run: Grant missing permissions
 changed: Add the homeserver credentials to ~/.aws/credentials
 would run: Set the db container's config ({'key': 'limits.memory', 'value': '512MiB'})
-would run: Restart db for its new settings
 would run: Make a download directory
 would run: Download the client packages
 would run: Unpack the client packages
 changed: Write the psql wrapper
 changed: Tune PostgreSQL for small RAM
 changed: Allow scram-sha-256 logins from 10.77.0.0/24
+changed: Restart postgresql@18-main.service when it dies
 changed: Check that PostgreSQL uses the settings in its files
 changed: Reload PostgreSQL, or restart it if a changed setting needs that (dry run only)
 changed: Create the declared roles

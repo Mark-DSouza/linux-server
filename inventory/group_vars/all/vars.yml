@@ -29,13 +29,68 @@ laptop_hardware: true
 wifi_interface: wlp2s0
 ethernet_interface: enp1s0
 
+# Packages that the server doesn't use, purged by the base role. README, "What was
+# removed", says why, and what else they are for.
+purge_packages:
+  - kdump-tools
+  - snapd
+  - networkd-dispatcher
+  - upower
+  - modemmanager
+  - multipath-tools
+  - rsyslog
+  - open-iscsi
+  - open-vm-tools
+  - lxd-installer
+  - lxd-agent-loader
+  - cloud-init
+  - cloud-init-base  # what the cloud-init package consists of
+  - packagekit
+  - software-properties-common  # add-apt-repository, which needs packagekit
+  - apport
+  - apport-core-dump-handler  # needs apport
+  - bolt
+# Of these, the ones to leave alone. Only CI has any.
+purge_exceptions: []
+# Metapackages that apt removes along with them. A run stops, and removes nothing,
+# if apt would remove any package that is in neither list.
+purge_metapackages: [ubuntu-server, ubuntu-server-minimal]
+# Packages that nothing else may hold on to once those metapackages are gone. They
+# are marked as manually installed, so `apt autoremove` leaves them.
+keep_packages:
+  - lvm2  # the root disk
+  - polkitd
+  - wpasupplicant  # Wi-Fi
+  - unattended-upgrades
+  - fwupd
+  - udisks2  # fwupd finds the EFI partition with it, and updates no UEFI firmware without
+  - sysstat
+  - systemd-resolved  # name resolution
+  - chrony  # the clock
+
 # ideapad battery conservation mode (charge limit ~60%). On since the battery
 # was replaced (2026-12-26).
 battery_conservation_mode: true
 
+# The watchdog restarts the server when systemd hasn't fed it for watchdog_timeout
+# seconds. The driver is sp5100_tco (the laptop's own chip) or softdog (part of the
+# kernel). If the chosen one gives no watchdog, softdog takes its place and verify
+# fails. After changing it, run `ansible-playbook site.yml --tags watchdog`.
+watchdog_driver: sp5100_tco
+# systemd feeds it at least every half of this, so a busy server has the other
+# half to get round to it. A normal reboot takes 90 seconds on top.
+watchdog_timeout: 180
+
 # Incus storage pool: the size of the sparse loop file on /, in Incus's units.
 # It only uses the space instances actually fill.
 incus_pool_size: 300GiB
+
+# Host reserve: the memory that containers can't take, kept for the kernel, SSH,
+# Tailscale and Incus. What is left of the RAM is the container total: the memory
+# caps of all containers together have to fit in it. In MiB or GiB.
+host_reserve_memory: 1GiB
+# The memory cap of a container launched without one.
+incus_default_memory: 256MiB
 
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
@@ -52,10 +107,19 @@ incus_bridge_dhcp_ranges: 10.77.0.100-10.77.0.254
 incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
 incus_remote: homeserver
 
+# systemd restarts Garage and Postgres when their main process dies, after the
+# delay. After this many starts within the period, a service stays down as failed.
+# The period is long, so that this also stops one that fails minutes after each
+# start. Write times as systemd prints them (10s, 1min 30s, 1h): verify compares them.
+service_restart_delay: 10s
+service_restart_attempts: 10
+service_restart_period: 1h
+
 # Garage S3 (roles/garage), in the `garage` system container on incusbr0.
 # The fixed address (below the DHCP range) keeps the S3 endpoint stable.
 garage_instance: garage
 garage_ipv4: 10.77.0.10
+garage_memory: 256MiB
 garage_s3_port: 3900
 garage_s3_region: garage
 garage_s3_endpoint: "http://{{ garage_ipv4 }}:{{ garage_s3_port }}"

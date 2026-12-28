@@ -93,6 +93,11 @@ def test_a_real_run_has_no_summary(summary):
 READS = {
     "ls -d /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode",
     "cat {{ base_conservation_switch.stdout_lines[0] }}",
+    'test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"',
+    # Asks `dpkg-query` and `apt-get --simulate`.
+    ("purge-preview.sh {{ purge_packages | reject('in', purge_exceptions) | join(' ') | quote }} "
+    "{{ purge_metapackages | join(' ') | quote }}"),
+    "grep --quiet crashkernel= /boot/grub/grub.cfg",
     "ufw show added",
     # Asks `ss` and `ip`.
     "ssh_session_rules.py {{ ufw_rules_stale | to_json | quote }}",
@@ -102,6 +107,10 @@ READS = {
     ("set -o pipefail; tailscale debug prefs | python3 -c 'import json,sys; "
     'print(json.dumps(json.load(sys.stdin).get("AdvertiseRoutes") or []))\''),
     "incus storage show {{ incus_pool_name }}",
+    "incus profile get default limits.memory",
+    "incus project get default limits.memory",
+    "incus list --format=csv --columns=n,limits.memory",
+    "incus query /1.0/projects/default/state",
     "incus storage volume show {{ garage_pool }} {{ garage_volume }}",
     "incus storage volume show {{ db_storage_pool }} {{ db_data_volume }}",
     "incus query /1.0/instances/{{ garage_instance }}",
@@ -121,6 +130,7 @@ LEFT_OUT = {
     # They change something: a unit, the WAL and the repository.
     "systemctl stop {{ ufw_rules_rollback_unit }}.timer {{ ufw_rules_rollback_unit }}.service",
     "pgbackrest --stanza={{ pgbackrest_stanza }} check",
+    "systemctl reset-failed {{ restart_service }}",
     # They check or wait for what a real run did just before.
     ("ssh -o BatchMode=yes -o ConnectTimeout=30 -o ControlPath=none "
     "{{ ansible_user | default('root') }}@{{ ansible_host }} true"),

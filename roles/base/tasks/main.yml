@@ -18,6 +18,10 @@
   ansible.builtin.import_tasks: power.yml
   tags: [power]
 
+- name: Watchdog and restart after a kernel panic
+  ansible.builtin.import_tasks: watchdog.yml
+  tags: [watchdog]
+
 - name: Wi-Fi power saving
   ansible.builtin.import_tasks: wifi.yml
   tags: [wifi]
@@ -35,3 +39,8 @@
 - name: Battery
   ansible.builtin.import_tasks: battery.yml
   tags: [battery]
+
+# Last, so that a purge that stops the run doesn't keep the settings above from being applied.
+- name: Unused packages and memory
+  ansible.builtin.import_tasks: purge.yml
+  tags: [purge]

@@ -129,7 +129,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of the playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, what stops the purge, adopting an existing Postgres cluster, restarting a container without harming its data, the container total, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -140,15 +140,15 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
-| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. The purge removes what's on the list, and stops before it removes anything else. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
-| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. A load test of a few seconds works, and cleans up after a normal, a stopped, a killed and a cut-off run. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. A load test of a few seconds works, and cleans up after a normal, a stopped, a killed and a cut-off run. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
-| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, a new backup succeeds, and a further run changes nothing. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
@@ -165,8 +165,9 @@ These tests refuse to run in WSL. To try a fix, push it to a branch.
 
 ### What CI doesn't prove
 
-- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid.
-- **Reboots.** CI checks that things are set to start at boot, not that they do.
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset, the graphics driver, firmware updates.
+- **Removing `cloud-init`.** The runner's own agent needs it, so it stays there (`purge_exceptions`).
+- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server, or that the memory for crash dumps is free after a restart.
 - **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
 So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
@@ -261,12 +262,80 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Security updates | unattended-upgrades daily; **never restarts on its own**. A pending restart shows in the login message: restart by hand with `sudo reboot`. | `updates` |
 | Swap | zram (`ram / 2`, zstd, priority 100) used first; `/swap.img` (3.3 GiB, priority -1) as fallback. | `swap` |
 | Lid and sleep | logind ignores the lid (and suspend/hibernate keys); sleep, suspend and hibernate are disallowed and their targets masked. | `power` |
+| Hangs and panics | the server restarts by itself, see [Watchdog and kernel panics](#watchdog-and-kernel-panics). | `watchdog` |
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
+| Unused packages and memory | purged, or kept from loading: see [What was removed](#what-was-removed). The journal is kept on disk (`/var/log/journal`). | `purge` |
 
-Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps, and the graphics driver in `purge`; only CI sets it.
+
+### What was removed
+
+The base role purges what a standard Ubuntu Server has and this laptop doesn't use. The list is `purge_packages` in `inventory/group_vars/all/vars.yml`.
+
+| What | Why |
+|---|---|
+| `kdump-tools`, and the 320 MB of RAM reserved at boot for it | Crash dumps were switched off. |
+| The `amdgpu` driver (kept from loading, about 21 MB) | The screen runs on `radeon`. |
+| `snapd` with its snaps | Its only app was a checker for Ubuntu's hardware certification. |
+| `networkd-dispatcher` | Its only hook tells `chrony` when the network comes or goes. `chrony` keeps trying without it. |
+| `upower`, `modemmanager`, `multipath-tools`, `open-iscsi`, `bolt` | For desktops, modems, storage arrays and Thunderbolt. |
+| `rsyslog` | It wrote a second copy of the journal. Read the logs with `journalctl`. Its old files in `/var/log` (`syslog`, `auth.log`, `kern.log`) stay, and can be deleted. |
+| `open-vm-tools`, `cloud-init` (and `cloud-init-base`, its contents) | For virtual machines, and for the first boot. |
+| `lxd-installer`, `lxd-agent-loader` | For LXD. This server has Incus. |
+| `packagekit`, `software-properties-common` | For graphical package managers. The second one needs the first, and is only the command `add-apt-repository`. |
+| `apport`, `apport-core-dump-handler` | Crash reports to Ubuntu. |
+
+- **Before it removes anything,** the role simulates the purge. If apt would also remove (or install) a package that isn't on the list, the run stops and names it. The only others allowed are the metapackages `ubuntu-server` and `ubuntu-server-minimal`, which have no files of their own.
+- **To see what would go,** run `ansible-playbook site.yml --tags purge --check --diff`: it prints `To purge: …`.
+- **The memory and the driver need a restart.** Until then `verify.yml` fails on `no_crash_memory` and `graphics_driver`.
+- **Kept on purpose** (`keep_packages`): `lvm2`, `polkitd`, `wpasupplicant`, `unattended-upgrades`, `fwupd`, `udisks2`, `sysstat`, `systemd-resolved` and `chrony`. They are marked as manually installed, because nothing else may need them now that the metapackages are gone. The libraries that the purged packages used are still there. `sudo apt autoremove` removes them and is safe: `verify.yml` checks that it would leave these packages alone.
+- **`udisks2` stays for `fwupd`,** which finds the EFI partition with it. Without it there are no updates for the BIOS or for Secure Boot's list of revoked keys.
+- **Firmware updates:** `fwupdmgr update`, by hand. Without `upower`, `fwupd` doesn't check the power supply or the battery any more, so make sure the charger is plugged in.
+
+### Watchdog and kernel panics
+
+A watchdog is a timer that restarts the server when it runs out. systemd keeps resetting ("feeding") it, so it only runs out if systemd, or everything, has stopped working for `watchdog_timeout` (3 minutes). systemd feeds it at least every 90 seconds, so on a busy server it can be 90 seconds late without a restart. Add about 90 seconds for the reboot itself.
+
+`watchdog_driver` in `inventory/group_vars/all/vars.yml` chooses the timer. To change it, edit that line and run `ansible-playbook site.yml --tags watchdog`. No reboot is needed.
+
+| What happens | `sp5100_tco`: the laptop's chipset | `softdog`: a timer in the kernel |
+|---|---|---|
+| systemd has crashed or is stuck, or no program gets to run | restarts | restarts |
+| Kernel panic | restarts after 10 seconds, without the watchdog (`kernel.panic`) | the same |
+| The kernel itself hangs, with its timers stopped | restarts | **stays down**: its own timer has stopped too |
+| The hardware is stuck | usually restarts | **stays down** |
+| systemd is fine, but SSH, the network or a container isn't | nothing | nothing |
+| A shutdown that hangs | restarts after at most 10 minutes, except in the very last step, where the kernel turns the watchdog off | the same |
+
+For what stays down, hold the power button. Whether `sp5100_tco` works on this laptop has to be tested: Ubuntu keeps every watchdog driver from loading by itself, because some misbehave. If it finds no hardware, the kernel's takes its place. The server is then still protected, and `verify` fails on "the watchdog's driver is …" until you set `watchdog_driver: softdog`. If neither works, no watchdog runs, `homeserver-watchdog.service` fails, and `verify` fails too. `journalctl -u homeserver-watchdog` says what happened.
+
+**If it restarts the server over and over:** the watchdog only starts 5 minutes after a boot, so there are a few minutes in each round to log in and turn it off:
+
+```bash
+ssh root@homeserver.tail1a72b9.ts.net \
+  'systemctl disable --now homeserver-watchdog.timer; systemctl stop homeserver-watchdog.service'
+```
+
+At the laptop: open the GRUB menu (press Esc just after it starts), press `e`, add `systemd.mask=homeserver-watchdog.service` to the line that starts with `linux`, and press Ctrl+X. The next `site.yml` turns the watchdog on again. A panic at the very start of a boot doesn't restart the server, because the setting isn't loaded yet: the message stays on the screen.
+
+**Testing it.** These two commands only look:
+
+```bash
+ansible-playbook verify.yml --tags watchdog
+ssh root@homeserver.tail1a72b9.ts.net 'for i in 1 2 3; do cat /sys/class/watchdog/watchdog0/timeleft; sleep 5; done'
+```
+
+The second is for `sp5100_tco` only (`softdog` doesn't have `timeleft`). The number has to go down by about 5 each time, or jump back up to 180. If it stands still, the chip isn't counting and won't restart anything: use `softdog`.
+
+The real tests restart the server without a clean shutdown. Do them only when you are near the laptop, no backup is running, and `db` and `garage` are stopped (`incus stop db garage`; they start again at boot). Run `sync` on the server first.
+
+- **A panic:** `echo c > /proc/sysrq-trigger` as root. It should answer again after about 2 minutes.
+- **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes. If it hasn't after 5, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
+
+Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
 
 ## Incus (EC2)
 
@@ -310,14 +379,29 @@ Homelab owner's part, once:
 
 Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from the third-party Zabbly repository), so `https://homeserver:8443` serves the API only. Use the CLI for now.
 
-### Conventions and RAM budget
+### Conventions and memory budget
 
-The laptop has 3.0 GiB RAM, so:
+The laptop has 3.0 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
-- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
-- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB (limit; it uses well under that), `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
-- `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.
+- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
+- `verify` launches a small Ubuntu container with the default cap and deletes it afterwards; it never starts a VM.
+
+Containers can't take the memory that the host needs:
+
+| Setting in `inventory/group_vars/all/vars.yml` | Now | What it does |
+|---|---|---|
+| `host_reserve_memory` | 1 GiB | **Host reserve**: kept for the kernel, SSH, Tailscale and Incus. |
+| `db_memory_limit` | 512 MiB | Cap of `db`. |
+| `garage_memory` | 256 MiB | Cap of `garage`. |
+| `incus_default_memory` | 256 MiB | Cap of a container launched without one. |
+
+- The **container total** is the usable RAM minus the host reserve. With 3046 MiB of RAM that is 2022 MiB, of which `db` and `garage` take 768 MiB, so 1254 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
+- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2022MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
+- Ask for a larger cap with `incus launch images:ubuntu/24.04 web --config limits.memory=512MiB`, or `incus config set web limits.memory=512MiB` later. Use a size, not a percentage: Incus can't add those up.
+- A process that takes too much is killed inside its own container. A container with a cap gets no swap.
+- A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
+- If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
 
 ## Garage (S3)
 
@@ -385,9 +469,23 @@ The role recreates/reinstalls everything in the container; the objects on `garag
 
 ### When a container's settings change
 
-A new memory limit or address for `garage` or `db` needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+Incus applies a new memory cap for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
 
 If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
+
+### When Garage or Postgres dies
+
+systemd restarts them 10 seconds after their main process dies. After 10 starts within an hour the service stays down as failed, so that restarting it doesn't become the load. The settings are `service_restart_*` in `inventory/group_vars/all/vars.yml`. The roles write them to `restart.conf` in a directory next to the service, and applying them doesn't restart a running service.
+
+- **A service you stop stays stopped.**
+- **A query that uses more memory than `db` has** is killed by the kernel. Postgres then closes all connections and recovers by itself, usually within seconds. systemd leaves it running, so this doesn't count as a start.
+- **After it was given up:** find the cause with `incus exec garage -- journalctl -n 50 -u garage`, or for Postgres `incus exec db -- sh -c 'tail -n 50 /var/log/postgresql/*.log'`. Then apply the role, which starts the service again. To do it by hand:
+
+  ```bash
+  incus exec garage -- sh -c 'systemctl reset-failed garage; systemctl start garage'
+  incus exec db -- sh -c 'systemctl reset-failed postgresql@18-main; systemctl start postgresql@18-main'
+  ```
+- **Starts by hand count too.** After 10 within an hour systemd refuses the next one, until `systemctl reset-failed`. Applying the role starts the count again.
 
 ## PostgreSQL (RDS)
 

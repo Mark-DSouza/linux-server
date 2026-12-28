@@ -1,6 +1,13 @@
 # The db system container. Its name, address, memory limit and data volume
 # are in inventory/group_vars/all/vars.yml (verify uses them too).
 db_image: images:ubuntu/26.04
+# security.nesting: Ubuntu 26.04's systemd starts its services in their own
+# user namespaces, which Incus 6.0's AppArmor profile blocks unless nesting
+# is on (without it the container hangs at boot with no network).
+db_instance_config:
+  boot.autostart: "true"
+  limits.memory: "{{ db_memory_limit }}"
+  security.nesting: "true"
 db_storage_pool: "{{ incus_pool_name | default('default') }}"
 # Postgres keeps its clusters under /var/lib/postgresql/<version>/<name>; the
 # whole directory is the custom volume, so a major upgrade's new cluster is

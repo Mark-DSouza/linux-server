@@ -77,6 +77,9 @@ def test_systemd_accepts_the_units(renderer, tool, tmp_path):
     directory = tmp_path / "etc/systemd/system"
     directory.mkdir(parents=True)
     units = [shutil.copy(renderer.template(name), directory) for name in UNITS]
+    drop_in = directory / "garage.service.d/restart.conf"
+    drop_in.parent.mkdir()
+    shutil.copy(renderer.template("incus/service-restart.conf.j2"), drop_in)
     for unit in units:
         for program in re.findall(r"^Exec\w+=[-+!@:]*(/\S+)", Path(unit).read_text(), re.MULTILINE):
             path = tmp_path / program.lstrip("/")
@@ -98,6 +101,25 @@ def test_wifi_power_saving_is_turned_off_when_the_interface_appears(rendered):
     assert unit["Unit"]["After"].split() == [device, "netplan-wpa-wlp2s0.service"]
     assert unit["Service"]["ExecStart"] == "/usr/sbin/iw dev wlp2s0 set power_save off"
     assert unit["Install"]["WantedBy"] == device
+
+
+@template("base/homeserver-watchdog.service.j2")
+def test_watchdog_uses_the_chosen_driver_and_stays_on_during_a_shutdown(rendered):
+    unit = ini(rendered)
+    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-watchdog start sp5100_tco 180"
+    assert unit["Service"]["ExecStop"] == "/usr/local/sbin/homeserver-watchdog stop"
+    # Else it would be stopped at the start of a shutdown, and one that hangs would never end.
+    assert unit["Unit"]["DefaultDependencies"] == "no"
+    assert "Conflicts" not in unit["Unit"]
+    # Loading a driver may hang, and a oneshot service has no time limit of its own.
+    assert unit["Service"]["TimeoutStartSec"] == "60"
+
+
+@template("base/homeserver-watchdog.timer.j2")
+def test_watchdog_leaves_time_to_log_in_after_a_boot(rendered):
+    unit = ini(rendered)
+    assert unit["Timer"]["OnBootSec"] == "5min"
+    assert unit["Install"]["WantedBy"] == "timers.target"
 
 
 @template("base/motd-disk-usage.sh.j2")
@@ -181,11 +203,23 @@ def test_incus_preseed(rendered):
         "storage_pools": [{"name": "default", "driver": "btrfs", "config": {"size": "300GiB"}}],
         "profiles": [{
             "name": "default",
+            "config": {"limits.memory": "256MiB"},
             "devices": {
                 "root": {"type": "disk", "path": "/", "pool": "default"},
                 "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},
             },
         }],
+    }
+
+
+@template("incus/service-restart.conf.j2")
+def test_a_service_that_dies_is_restarted_a_limited_number_of_times(rendered):
+    assert ini(rendered) == {
+        "Unit": {"StartLimitIntervalSec": "1h", "StartLimitBurst": "10"},
+        # Whatever ExecStop says afterwards, a service that ended by itself without an error was stopped on purpose.
+        # And one that lost a process to the OOM killer goes on: Postgres recovers from that itself.
+        "Service": {"Restart": "on-failure", "RestartSec": "10s", "RestartPreventExitStatus": "0",
+                    "OOMPolicy": "continue"},
     }
 
 

@@ -17,15 +17,10 @@
   check_mode: false
   failed_when: false
 
-# security.nesting: Ubuntu 26.04's systemd starts its services in their own
-# user namespaces, which Incus 6.0's AppArmor profile blocks unless nesting
-# is on (without it the container hangs at boot with no network).
 - name: Create the {{ db_instance }} container from {{ db_image }}
   ansible.builtin.command: >-
     incus init {{ db_image }} {{ db_instance }}
-    --config boot.autostart=true
-    --config limits.memory={{ db_memory_limit }}
-    --config security.nesting=true
+    {% for k, v in db_instance_config.items() %}--config {{ k }}={{ v }} {% endfor %}
     --device eth0,ipv4.address={{ db_address }}
   when: db_instance_query.rc != 0
   changed_when: true
@@ -38,16 +33,14 @@
   check_mode: false
 
 # user.needs_restart is ours: it's set together with each setting that needs a
-# restart, and stays until the restart below is done, also if this run is cut off.
+# restart (all but incus_live_settings), and stays until the restart below is
+# done, also if this run is cut off.
 - name: Set the {{ db_instance }} container's config
   vars:
     db_config: "{{ (db_instance_query.stdout | from_json).config }}"
-    db_instance_config:
-      boot.autostart: "true"
-      limits.memory: "{{ db_memory_limit }}"
-      security.nesting: "true"
   ansible.builtin.command: >-
-    incus config set {{ db_instance }} {{ item.key }}={{ item.value }} user.needs_restart=true
+    incus config set {{ db_instance }} {{ item.key }}={{ item.value }}
+    {{ '' if item.key in incus_live_settings else 'user.needs_restart=true' }}
   loop: "{{ db_instance_config | dict2items }}"
   when: db_config[item.key] | default('') != item.value
   register: db_config_set
@@ -76,9 +69,11 @@
 # A command that ran has `cmd` in its result, and so has one that a dry run left
 # out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
 - name: Decide whether {{ db_instance }} has to restart
+  vars:
+    not_live: "{{ db_config_set.results | rejectattr('item.key', 'in', incus_live_settings) | list }}"
   ansible.builtin.set_fact:
     db_needs_restart: >-
-      {{ ([db_address_set] + db_config_set.results) | selectattr('cmd', 'defined') | list | length > 0
+      {{ ([db_address_set] + not_live) | selectattr('cmd', 'defined') | list | length > 0
          or (db_instance_query.stdout | from_json).config['user.needs_restart'] is defined }}
 
 - name: Restart for new settings
