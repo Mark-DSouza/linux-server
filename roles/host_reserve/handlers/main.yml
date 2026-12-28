@@ -1,0 +1,5 @@
+# systemd applies changed resource controls to running units when it reloads. It
+# restarts nothing, so connections stay up.
+- name: Apply the host reserve
+  ansible.builtin.systemd_service:
+    daemon_reload: true
