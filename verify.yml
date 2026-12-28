@@ -385,6 +385,66 @@
         check_sleep_disabled.stdout_lines[:5] | reject('eq', 'masked') | list | length > 0 or
         check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
 
+    # systemd's own time of the last ping shows that it is systemd that feeds it. After
+    # a boot a timer starts the watchdog, so that there is always time to log in first.
+    - name: "host: systemd feeds a watchdog, also after a boot"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for _ in {1..40}; do
+          service=$(systemctl show -P ActiveState homeserver-watchdog.service)
+          timer=$(systemctl show -P SubState homeserver-watchdog.timer)
+          case $service/$timer in activating/* | inactive/waiting) ;; *) break ;; esac
+          sleep 10
+        done
+        boot=$(systemctl is-enabled homeserver-watchdog.timer) || true
+        state=$(cat /sys/class/watchdog/watchdog0/state)
+        timeout=$(cat /sys/class/watchdog/watchdog0/timeout)
+        fed=$(systemctl show -P WatchdogLastPingTimestampMonotonic)
+        now=$(cat /proc/uptime)
+        # This number, the largest there is, means never.
+        [ "$fed" != 18446744073709551615 ] || { echo "systemd has never fed a watchdog" >&2; exit 1; }
+        ago=$((${now%%.*} - fed / 1000000))
+        echo "$state, $timeout seconds, fed $ago seconds ago, timer $boot"
+        [ "$state" = active ] && [ "$timeout" = {{ watchdog_timeout }} ] && [ "$ago" -lt "$timeout" ] && [ "$boot" = enabled ]
+      args:
+        executable: /bin/bash
+      register: check_watchdog_fed
+      changed_when: false
+
+    # Fails too if the chosen driver found no hardware and softdog took its place.
+    - name: "host: the watchdog's driver is {{ watchdog_driver }} (if not: journalctl -u homeserver-watchdog)"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        identity=$(cat /sys/class/watchdog/watchdog0/identity)
+        if [ "$identity" = "Software Watchdog" ]; then
+          echo softdog
+        else
+          basename "$(readlink -f /sys/class/watchdog/watchdog0/device/driver/module)"
+        fi
+      args:
+        executable: /bin/bash
+      register: check_watchdog_driver
+      changed_when: false
+      failed_when: check_watchdog_driver.rc != 0 or check_watchdog_driver.stdout != watchdog_driver
+
+    # Now, and in the files that a boot reads, of which the last one wins.
+    - name: "host: the server restarts after a kernel panic"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        sysctl -n kernel.panic
+        systemd-analyze cat-config sysctl.d | sed -nE 's/^kernel\.panic *= *//p' | tail -n1
+      args:
+        executable: /bin/bash
+      register: check_panic_restart
+      changed_when: false
+      failed_when: >-
+        check_panic_restart.rc != 0 or
+        check_panic_restart.stdout_lines | length != 2 or
+        check_panic_restart.stdout_lines | map('int') | min <= 0
+
     - name: "host: Wi-Fi power saving is off"
       tags: [laptop_hardware]
       ansible.builtin.command: iw dev {{ wifi_interface }} get power_save

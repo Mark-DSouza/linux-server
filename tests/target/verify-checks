@@ -35,6 +35,9 @@ check_reboot_notice
 check_zram_swap
 check_lid_ignored
 check_sleep_disabled
+check_watchdog_fed
+check_watchdog_driver
+check_panic_restart
 check_wifi_power_save_off  skipped: a runner has no Wi-Fi card
 check_wifi_power_save_at_boot  skipped: a runner has no Wi-Fi card
 check_boot_not_waiting_on_ethernet  skipped: the netplan steps are skipped, a runner has no installer netplan file

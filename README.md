@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -139,7 +139,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
-| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
@@ -164,8 +164,8 @@ These tests refuse to run in WSL. To try a fix, push it to a branch.
 
 ### What CI doesn't prove
 
-- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid.
-- **Reboots.** CI checks that things are set to start at boot, not that they do.
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset.
+- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server.
 - **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
 So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
@@ -221,12 +221,55 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Security updates | unattended-upgrades daily; **never restarts on its own**. A pending restart shows in the login message: restart by hand with `sudo reboot`. | `updates` |
 | Swap | zram (`ram / 2`, zstd, priority 100) used first; `/swap.img` (3.3 GiB, priority -1) as fallback. | `swap` |
 | Lid and sleep | logind ignores the lid (and suspend/hibernate keys); sleep, suspend and hibernate are disallowed and their targets masked. | `power` |
+| Hangs and panics | the server restarts by itself, see [Watchdog and kernel panics](#watchdog-and-kernel-panics). | `watchdog` |
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
 
 Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
+
+### Watchdog and kernel panics
+
+A watchdog is a timer that restarts the server when it runs out. systemd keeps resetting ("feeding") it, so it only runs out if systemd, or everything, has stopped working for `watchdog_timeout` (3 minutes). systemd feeds it at least every 90 seconds, so on a busy server it can be 90 seconds late without a restart. Add about 90 seconds for the reboot itself.
+
+`watchdog_driver` in `inventory/group_vars/all/vars.yml` chooses the timer. To change it, edit that line and run `ansible-playbook site.yml --tags watchdog`. No reboot is needed.
+
+| What happens | `sp5100_tco`: the laptop's chipset | `softdog`: a timer in the kernel |
+|---|---|---|
+| systemd has crashed or is stuck, or no program gets to run | restarts | restarts |
+| Kernel panic | restarts after 10 seconds, without the watchdog (`kernel.panic`) | the same |
+| The kernel itself hangs, with its timers stopped | restarts | **stays down**: its own timer has stopped too |
+| The hardware is stuck | usually restarts | **stays down** |
+| systemd is fine, but SSH, the network or a container isn't | nothing | nothing |
+| A shutdown that hangs | restarts after at most 10 minutes, except in the very last step, where the kernel turns the watchdog off | the same |
+
+For what stays down, hold the power button. Whether `sp5100_tco` works on this laptop has to be tested: Ubuntu keeps every watchdog driver from loading by itself, because some misbehave. If it finds no hardware, the kernel's takes its place. The server is then still protected, and `verify` fails on "the watchdog's driver is …" until you set `watchdog_driver: softdog`. If neither works, no watchdog runs, `homeserver-watchdog.service` fails, and `verify` fails too. `journalctl -u homeserver-watchdog` says what happened.
+
+**If it restarts the server over and over:** the watchdog only starts 5 minutes after a boot, so there are a few minutes in each round to log in and turn it off:
+
+```bash
+ssh root@homeserver.tail1a72b9.ts.net \
+  'systemctl disable --now homeserver-watchdog.timer; systemctl stop homeserver-watchdog.service'
+```
+
+At the laptop: open the GRUB menu (press Esc just after it starts), press `e`, add `systemd.mask=homeserver-watchdog.service` to the line that starts with `linux`, and press Ctrl+X. The next `site.yml` turns the watchdog on again. A panic at the very start of a boot doesn't restart the server, because the setting isn't loaded yet: the message stays on the screen.
+
+**Testing it.** These two commands only look:
+
+```bash
+ansible-playbook verify.yml --tags watchdog
+ssh root@homeserver.tail1a72b9.ts.net 'for i in 1 2 3; do cat /sys/class/watchdog/watchdog0/timeleft; sleep 5; done'
+```
+
+The second is for `sp5100_tco` only (`softdog` doesn't have `timeleft`). The number has to go down by about 5 each time, or jump back up to 180. If it stands still, the chip isn't counting and won't restart anything: use `softdog`.
+
+The real tests restart the server without a clean shutdown. Do them only when you are near the laptop, no backup is running, and `db` and `garage` are stopped (`incus stop db garage`; they start again at boot). Run `sync` on the server first.
+
+- **A panic:** `echo c > /proc/sysrq-trigger` as root. It should answer again after about 2 minutes.
+- **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes. If it hasn't after 5, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
+
+Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
 
 ## Incus (EC2)
 

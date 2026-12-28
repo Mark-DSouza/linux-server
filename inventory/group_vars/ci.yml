@@ -3,5 +3,6 @@
 # doesn't test.
 
 laptop_hardware: false
+watchdog_driver: softdog   # a runner doesn't have the laptop's chip
 lan_subnet: 198.51.100.0/24
 db_client_version: 18   # the runner is Ubuntu 26.04, WSL is 24.04
