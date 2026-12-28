@@ -466,6 +466,70 @@
       failed_when: >-
         check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
 
+- name: "Verify: host reserve"
+  hosts: homeserver
+  gather_facts: false
+  tags: [host_reserve]
+  ignore_errors: true
+  tasks:
+    # What the kernel has, not what the unit files say. A service that isn't running
+    # has no group, and nothing to protect.
+    - name: "host reserve: memory is protected for logins, the network and Incus, and for the groups they are in"
+      vars:
+        units: "{{ host_protected_groups + host_protected_services }}"
+        wanted: |
+          {% for item in units %}
+          {{ item.unit }} {{ item.memory * 1048576 }}
+          {% endfor %}
+      ansible.builtin.shell: |
+        for unit in {{ units | map(attribute='unit') | join(' ') }}; do
+          group=$(systemctl show --property=ControlGroup --value "$unit")
+          [ -z "$group" ] || echo "$unit $(cat "/sys/fs/cgroup$group/memory.min")"
+        done
+      register: check_host_memory_protected
+      changed_when: false
+      failed_when: >-
+        check_host_memory_protected.stdout_lines | difference(wanted.splitlines()) | length > 0 or
+        wanted.splitlines() | select('match', '(init.scope|system.slice|user.slice|ssh.service) ')
+          | difference(check_host_memory_protected.stdout_lines) | length > 0
+
+    # This session is Ansible's own login. Every group it is in needs the protection.
+    - name: "host reserve: memory is protected for a login session"
+      vars:
+        found: "{{ check_host_session_protected.stdout_lines }}"
+        wanted: "{{ host_protected_groups | selectattr('unit', 'equalto', 'user.slice') | map(attribute='memory') | first * 1048576 }}"
+      ansible.builtin.shell: |
+        group=$(sed -n 's/^0:://p' /proc/self/cgroup)
+        echo "$group"
+        while [ -n "$group" ]; do
+          cat "/sys/fs/cgroup$group/memory.min"
+          group=${group%/*}
+        done
+      register: check_host_session_protected
+      changed_when: false
+      failed_when: >-
+        found | first is not match('/user.slice/.+') or
+        found | length != found | first | split('/') | length or
+        found[1:] | unique != [wanted | string]
+
+    # The CPU time of each group, when all are busy. One whose weight someone raised is
+    # fine, as long as the order holds.
+    - name: "host reserve: the CPU goes to the host first, then db, then garage, then other containers"
+      vars:
+        weights: >-
+          {{ dict(check_host_cpu_first.stdout_lines
+                  | map('regex_replace', '^/sys/fs/cgroup/(.*)/cpu.weight:', '\1 ') | map('split')) }}
+        services: ["lxc.payload.{{ db_instance }}", "lxc.payload.{{ garage_instance }}"]
+        others: "{{ weights | dict2items | selectattr('key', 'match', 'lxc.payload.') | rejectattr('key', 'in', services) }}"
+      ansible.builtin.shell: grep . /sys/fs/cgroup/*/cpu.weight
+      register: check_host_cpu_first
+      changed_when: false
+      failed_when: >-
+        host_protected_groups | map(attribute='unit') | map('extract', weights) | unique != [cpu_weight_host | string] or
+        weights[services[0]] | default(db_cpu_weight) | int != db_cpu_weight or
+        weights[services[1]] | default(garage_cpu_weight) | int != garage_cpu_weight or
+        others | map(attribute='value') | map('int') | select('ge', garage_cpu_weight) | length > 0
+
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false
@@ -590,6 +654,16 @@
       failed_when: "'Reached maximum aggregate value' not in check_incus_refuses_too_large.stdout"
       timeout: 900
 
+    # Also of one that someone launched without the default profile.
+    - name: "incus: every running container has a process limit"
+      ansible.builtin.shell: >-
+        for group in /sys/fs/cgroup/lxc.payload.*; do
+        [ ! -d "$group" ] || echo "${group##*payload.} $(cat "$group/pids.max")"; done
+      register: check_incus_process_limits
+      changed_when: false
+      failed_when: >-
+        check_incus_process_limits.stdout_lines | reject('match', '^\S+ [0-9]+$') | list | length > 0
+
     - name: "incus: launch, use and delete a container from WSL"
       delegate_to: localhost
       block:
@@ -612,15 +686,19 @@
           changed_when: false
           failed_when: check_incus_exec.rc != 0 or 'ID=ubuntu' not in check_incus_exec.stdout_lines
 
-        - name: "incus: the container got the default memory cap of {{ incus_default_memory }}"
+        # In this order: memory in bytes, processes, CPU weight.
+        - name: "incus: the container got the default limits ({{ incus_default_memory }}, {{ incus_default_processes }} processes)"
           ansible.builtin.command: >-
-            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} -- cat /sys/fs/cgroup/memory.max
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            sh -c 'cd /sys/fs/cgroup && cat memory.max pids.max cpu.weight'
           when: check_incus_launch is succeeded
-          register: check_incus_default_cap
+          register: check_incus_default_limits
           changed_when: false
           failed_when: >-
-            check_incus_default_cap.rc != 0 or
-            check_incus_default_cap.stdout != incus_default_memory | replace('iB', 'B') | human_to_bytes | string
+            check_incus_default_limits.rc != 0 or
+            check_incus_default_limits.stdout_lines != [
+              incus_default_memory | replace('iB', 'B') | human_to_bytes | string,
+              incus_default_processes | string, incus_default_cpu_weight | string]
 
         - name: "incus: the container gets an address on the bridge subnet (DHCP)"
           ansible.builtin.command: >-
@@ -700,13 +778,14 @@
       changed_when: false
       failed_when: false
 
-    - name: "garage: container runs with its memory cap, autostart and the fixed address {{ garage_ipv4 }}"
+    - name: "garage: container runs with its limits, autostart and the fixed address {{ garage_ipv4 }}"
       ansible.builtin.assert:
         that:
           - garage_instance_info.rc == 0
           - instance.type == 'container'
           - instance.status == 'Running'
           - instance.config['limits.memory'] | default('') == garage_memory
+          - instance.config['limits.processes'] | default('') == garage_processes | string
           - instance.config['boot.autostart'] | default('') == 'true'
           - instance.expanded_devices.eth0['ipv4.address'] | default('') == garage_ipv4
           - >-
@@ -717,7 +796,7 @@
           {{ garage_instance }}: rc={{ garage_instance_info.rc }},
           status={{ instance.status | default('missing') }},
           config={{ instance.config | default({}) | dict2items
-                    | selectattr('key', 'in', ['limits.memory', 'boot.autostart']) | items2dict }}
+                    | selectattr('key', 'in', ['limits.memory', 'limits.processes', 'boot.autostart']) | items2dict }}
         quiet: true
       register: check_garage_container
 
@@ -874,7 +953,7 @@
       changed_when: false
       failed_when: false
 
-    - name: "database: {{ db_instance }} is a running system container that starts on boot, with a memory limit"
+    - name: "database: {{ db_instance }} is a running system container that starts on boot, with its limits"
       ansible.builtin.assert:
         that:
           - db_instance_query.rc == 0
@@ -882,11 +961,13 @@
           - db_info.status == 'Running'
           - db_info.expanded_config['boot.autostart'] | default('') == 'true'
           - db_info.expanded_config['limits.memory'] | default('') == db_memory_limit
+          - db_info.expanded_config['limits.processes'] | default('') == db_processes | string
         fail_msg: >-
           {{ db_instance }}: rc={{ db_instance_query.rc }} type={{ db_info.type | default('none') }}
           status={{ db_info.status | default('none') }}
           autostart={{ db_info.expanded_config['boot.autostart'] | default('unset') }}
           memory={{ db_info.expanded_config['limits.memory'] | default('unset') }}
+          processes={{ db_info.expanded_config['limits.processes'] | default('unset') }}
         quiet: true
       register: check_db_container
 
