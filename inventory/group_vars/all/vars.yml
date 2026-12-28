@@ -37,6 +37,13 @@ battery_conservation_mode: true
 # It only uses the space instances actually fill.
 incus_pool_size: 300GiB
 
+# Host reserve: the memory that containers can't take, kept for the kernel, SSH,
+# Tailscale and Incus. What is left of the RAM is the container total: the memory
+# caps of all containers together have to fit in it. In MiB or GiB.
+host_reserve_memory: 1GiB
+# The memory cap of a container launched without one.
+incus_default_memory: 256MiB
+
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
 # and the k3s defaults (10.42.0.0/16, 10.43.0.0/16).
@@ -56,6 +63,7 @@ incus_remote: homeserver
 # The fixed address (below the DHCP range) keeps the S3 endpoint stable.
 garage_instance: garage
 garage_ipv4: 10.77.0.10
+garage_memory: 256MiB
 garage_s3_port: 3900
 garage_s3_region: garage
 garage_s3_endpoint: "http://{{ garage_ipv4 }}:{{ garage_s3_port }}"

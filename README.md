@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, the container total, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -142,12 +142,12 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
-| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
-| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, a new backup succeeds, and a further run changes nothing. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
@@ -270,14 +270,29 @@ Homelab owner's part, once:
 
 Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from the third-party Zabbly repository), so `https://homeserver:8443` serves the API only. Use the CLI for now.
 
-### Conventions and RAM budget
+### Conventions and memory budget
 
-The laptop has 3.0 GiB RAM, so:
+The laptop has 3.0 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
-- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
-- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB (limit; it uses well under that), `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
-- `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.
+- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
+- `verify` launches a small Ubuntu container with the default cap and deletes it afterwards; it never starts a VM.
+
+Containers can't take the memory that the host needs:
+
+| Setting in `inventory/group_vars/all/vars.yml` | Now | What it does |
+|---|---|---|
+| `host_reserve_memory` | 1 GiB | **Host reserve**: kept for the kernel, SSH, Tailscale and Incus. |
+| `db_memory_limit` | 512 MiB | Cap of `db`. |
+| `garage_memory` | 256 MiB | Cap of `garage`. |
+| `incus_default_memory` | 256 MiB | Cap of a container launched without one. |
+
+- The **container total** is the usable RAM minus the host reserve. With 3046 MiB of RAM that is 2022 MiB, of which `db` and `garage` take 768 MiB, so 1254 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
+- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2022MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
+- Ask for a larger cap with `incus launch images:ubuntu/24.04 web --config limits.memory=512MiB`, or `incus config set web limits.memory=512MiB` later. Use a size, not a percentage: Incus can't add those up.
+- A process that takes too much is killed inside its own container. A container with a cap gets no swap.
+- A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
+- If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
 
 ## Garage (S3)
 
@@ -345,7 +360,7 @@ The role recreates/reinstalls everything in the container; the objects on `garag
 
 ### When a container's settings change
 
-A new memory limit or address for `garage` or `db` needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+Incus applies a new memory cap for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
 
 If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
 

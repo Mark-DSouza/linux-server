@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The incus role on a throwaway server, on top of base: it applies, a second run
-# changes nothing, and verify launches, uses and deletes a container.
+# changes nothing, and verify launches, uses and deletes a container. Containers
+# stay within their memory cap, and together within the container total.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -11,3 +12,51 @@ tests/target/verify incus
 incus() { tests/target/from-lan "$HOME/.local/bin/incus" "$@"; }
 [ "$(incus query homeserver:/1.0 | jq -r .auth)" = trusted ] || fail "The server doesn't trust the client"
 echo "ok: the Incus client manages the server from the home network"
+
+# --- Memory caps and the container total
+
+image=images:ubuntu/24.04 # verify has just used it
+ram=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+total=$((ram - 1024))MiB
+expect "the container total is the RAM minus 1 GiB" "$total" "$(incus project get homeserver:default limits.memory)"
+
+launches=()
+incus launch "$image" homeserver:hog </dev/null &
+launches+=($!)
+incus launch "$image" homeserver:large --config limits.memory=1GiB </dev/null &
+launches+=($!)
+for launch in "${launches[@]}"; do wait "$launch" || fail "A container that fits was not launched"; done
+cap() { in_instance "$1" cat /sys/fs/cgroup/memory.max; }
+expect "a container launched without a cap gets 256 MiB" $((256 << 20)) "$(cap hog)"
+expect "another one gets the 1 GiB it was launched with" $((1 << 30)) "$(cap large)"
+
+if output=$(incus init "$image" homeserver:too-large --config limits.memory="$total" </dev/null 2>&1); then
+  fail "A container that doesn't fit was created"
+fi
+[[ $output == *"Reached maximum aggregate value \"$total\" for \"limits.memory\""* ]] || fail "The refusal doesn't say why: $output"
+expect "a container that doesn't fit is refused, and Incus says why" "hog large" \
+  "$(incus list homeserver: --format=csv --columns=n | paste -sd ' ')"
+
+services() { systemctl show --property=Id,MainPID,NRestarts ssh incus systemd-journald systemd-networkd systemd-resolved; }
+kills() { in_instance "$1" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events; }
+take_400_mib() { in_instance "$1" python3 -c 'taken = b"x" * (400 << 20)'; }
+for instance in hog large; do in_instance "$instance" systemd-run --quiet --unit=bystander sleep infinity; done
+before=$(services)
+status=0
+take_400_mib hog || status=$?
+expect "a process that takes more than the cap is killed (SIGKILL)" 137 "$status"
+[ "$(kills hog)" -ge 1 ] || fail "The kernel didn't kill it for the container's cap"
+expect "its container carries on" active "$(in_instance hog systemctl is-active bystander)"
+expect "the other container carries on" "active 0" "$(in_instance large systemctl is-active bystander) $(kills large)"
+expect "the host's services carry on" "$before" "$(services)"
+take_400_mib large || fail "The larger cap doesn't leave room for 400 MiB"
+echo "ok: with the larger cap the same process has enough"
+
+if playbook no-fit site.yml --tags incus -e "host_reserve_memory=$((ram - 1000))MiB"; then
+  fail "The run succeeded although the containers don't fit"
+fi
+expect "the run stops if the containers don't fit" failed "$(outcome no-fit "Check that the containers fit in the container total")"
+output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/no-fit.log")
+[[ $output == *"container total of 1000MiB"*"hog 256MiB, large 1GiB"* ]] || fail "The run doesn't say what doesn't fit"
+expect "the container total is as before" "$total" "$(incus project get homeserver:default limits.memory)"
+incus delete --force homeserver:hog homeserver:large

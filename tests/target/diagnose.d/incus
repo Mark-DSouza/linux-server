@@ -6,6 +6,9 @@ systemctl status --no-pager --lines=5 incus.socket incus
 incus storage show default
 incus storage info default
 du --human-readable /var/lib/incus/disks/default.img
+incus profile show default
+incus project show default
+incus query /1.0/projects/default/state
 incus network show incusbr0
 incus network list-leases incusbr0
 incus list --columns=ns4tSc

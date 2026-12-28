@@ -17,6 +17,8 @@ storage_pools:
       size: {{ incus_pool_size }}
 profiles:
   - name: default
+    config:
+      limits.memory: {{ incus_default_memory }}
     devices:
       root:
         type: disk

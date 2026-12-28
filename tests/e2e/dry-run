@@ -24,6 +24,8 @@ state() {
   systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
     ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
   systemctl list-units --all --plain --no-legend 'homeserver-*'
+  incus project show homeserver:default
+  incus profile show homeserver:default
   for instance in garage db; do
     incus config show "homeserver:$instance"
     in_instance "$instance" find /etc /usr/local "${files[@]}" | sort
@@ -72,6 +74,7 @@ sudo rm /etc/sysctl.d/60-homeserver-forwarding.conf
 sudo tailscale set --advertise-routes=
 # incus
 echo "# old" | sudo tee --append /etc/incus/preseed.yaml >/dev/null
+incus project unset homeserver:default limits.memory
 incus remote switch local
 # garage. The lines next to the secrets change, so that a diff would show them.
 incus config set homeserver:garage boot.autostart=false
@@ -136,6 +139,7 @@ would run: Advertise 10.77.0.0/24
 would run: Add the declared ufw rules (tailscale) (allow in on tailscale0 to any port 8443 proto tcp comment 'tailscale: Incus API/UI')
 changed: Write the Incus preseed
 would run: Initialise Incus from the preseed
+would run: Set the container total
 would run: Make homeserver the WSL client's default remote
 would run: Set the memory limit, autostart and nesting (boot.autostart=true)
 would run: Restart garage for its new settings
@@ -146,7 +150,6 @@ would run: Import new keys with their IDs and secrets from Vault
 would run: Grant missing permissions
 changed: Add the homeserver credentials to ~/.aws/credentials
 would run: Set the db container's config ({'key': 'limits.memory', 'value': '512MiB'})
-would run: Restart db for its new settings
 would run: Make a download directory
 would run: Download the client packages
 would run: Unpack the client packages
