@@ -11,6 +11,13 @@ base_zram_priority: 100
 # Netplan file this role owns (Ethernet only; Wi-Fi stays in the installer's).
 base_netplan_ethernet: /etc/netplan/90-homeserver-ethernet.yaml
 
+# How long after a boot the watchdog starts. If it ever restarts the server over
+# and over, this is the time there is each round to log in and turn it off.
+base_watchdog_delay: 5min
+
+# Seconds between a kernel panic and the restart.
+base_panic_delay: 10
+
 # Login warning when any filesystem is at least this full (percent).
 base_disk_warn_percent: 85
 

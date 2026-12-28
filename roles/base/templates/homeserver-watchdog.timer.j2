@@ -1,0 +1,11 @@
+# Managed by Ansible (base role).
+[Unit]
+Description=Start the watchdog a while after every boot
+
+[Timer]
+# Leaves time to log in and turn it off, should it restart the server over and over.
+OnBootSec={{ base_watchdog_delay }}
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
