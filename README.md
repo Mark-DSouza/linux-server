@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -139,7 +139,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
-| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
