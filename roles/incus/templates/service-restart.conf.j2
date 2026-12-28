@@ -13,3 +13,8 @@ RestartSec={{ service_restart_delay }}
 # wasn't done with systemctl. Without this, pg_ctlcluster's stop would be undone:
 # systemd then runs ExecStop, which fails because Postgres is already gone.
 RestartPreventExitStatus=0
+# When the kernel kills one process for lack of memory, leave the others running.
+# Postgres closes all connections then and recovers by itself. By default systemd
+# would stop and restart the whole service, which counts as a start. A main process
+# that is killed is restarted all the same.
+OOMPolicy=continue

@@ -3,6 +3,8 @@
 # server.
 # - Their main process is killed while rows and objects are being written. Both
 #   work again by themselves, and everything that was confirmed is still there.
+# - A query uses more memory than db has. Postgres recovers by itself, without a
+#   restart by systemd, and the confirmed rows are still there.
 # - A deliberate stop stays stopped, also Postgres's own pg_ctlcluster.
 # - One that can't start is given up after 10 attempts, and applying the role starts
 #   it again. Applying new restart settings doesn't restart a running service.
@@ -76,6 +78,28 @@ tests/target/s3 wsl s3 cp --recursive --no-progress s3://general/kill-test "$wor
 expect "every confirmed object is still there" "" "$(cd "$work/objects" && grep -rhoP '^object \K\d+$' . | lost garage)"
 tests/target/psql app -c "drop table kill_test"
 tests/target/s3 wsl s3 rm --recursive --quiet s3://general/kill-test
+
+echo "--- A query runs out of memory"
+# How often the kernel killed a process of Postgres for lack of memory. systemd reads the same counter.
+oom_kills() { in_db sh -c "sed -n 's/^oom_kill //p' /sys/fs/cgroup\$(systemctl show --property=ControlGroup --value $postgres)/memory.events"; }
+run_state() { echo "$(show db MainPID) $(show db NRestarts) $(show db ActiveState)"; }
+recovered() { tests/target/psql app -c "select 1" >/dev/null 2>&1; }
+tests/target/psql app -c "create table memory_test (n integer primary key)" \
+  -c "insert into memory_test select generate_series(1, 1000)"
+before=$(run_state)
+kills=$(oom_kills)
+# It would need about 4 GB. The kernel stops it at the container's cap, and capped containers don't swap.
+[ "$(in_db cat /sys/fs/cgroup/memory.max)" -le $((1024 * 1024 * 1024)) ] || fail "db has no cap, so the query would use the runner's memory"
+if output=$(timeout 120 tests/target/psql app \
+  -c "select array_length(array_agg(repeat('x', 1000) || n), 1) from generate_series(1, 2000000) n" 2>&1); then
+  fail "The query fits in db's memory: $output"
+fi
+[ "$(oom_kills)" -gt "$kills" ] || fail "The kernel killed no process of Postgres. The query said: $output"
+sleep 3 # so that Postgres and systemd have noticed
+wait_for 60 "Postgres accepts logins again" recovered
+expect "Postgres recovered by itself, in the same main process, and systemd didn't restart it" "$before" "$(run_state)"
+expect "the confirmed rows are still there" "1000|500500" "$(tests/target/psql app -c "select count(*), sum(n) from memory_test")"
+tests/target/psql app -c "drop table memory_test"
 
 echo "--- A deliberate stop"
 # From here on there is 1 second between attempts and not 10. Their number is the real one.

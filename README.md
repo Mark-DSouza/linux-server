@@ -145,7 +145,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
 
@@ -354,6 +354,7 @@ If the service doesn't stop cleanly, the run fails, and the container stays up w
 systemd restarts them 10 seconds after their main process dies. After 10 starts within an hour the service stays down as failed, so that restarting it doesn't become the load. The settings are `service_restart_*` in `inventory/group_vars/all/vars.yml`. The roles write them to `restart.conf` in a directory next to the service, and applying them doesn't restart a running service.
 
 - **A service you stop stays stopped.**
+- **A query that uses more memory than `db` has** is killed by the kernel. Postgres then closes all connections and recovers by itself, usually within seconds. systemd leaves it running, so this doesn't count as a start.
 - **After it was given up:** find the cause with `incus exec garage -- journalctl -n 50 -u garage`, or for Postgres `incus exec db -- sh -c 'tail -n 50 /var/log/postgresql/*.log'`. Then apply the role, which starts the service again. To do it by hand:
 
   ```bash

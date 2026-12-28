@@ -8,15 +8,15 @@ CHECKS = {
     "garage: the service is restarted when it dies": "homeserver:garage -- systemctl show garage.service",
     "database: Postgres is restarted when it dies": "homeserver:db -- systemctl show postgresql@*.service",
 }
-PROPERTIES = "Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst"
+PROPERTIES = "Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst,OOMPolicy"
 # systemd prints them in its own order.
 RIGHT = {
     "Restart": "on-failure", "RestartUSec": "10s", "RestartPreventExitStatus": "0",
-    "StartLimitIntervalUSec": "1h", "StartLimitBurst": "10",
+    "StartLimitIntervalUSec": "1h", "StartLimitBurst": "10", "OOMPolicy": "continue",
 }
 # As Ubuntu's package has it, and Garage's own unit.
 POSTGRES = RIGHT | {"Restart": "no", "RestartUSec": "100ms", "RestartPreventExitStatus": "",
-                    "StartLimitIntervalUSec": "10s", "StartLimitBurst": "5"}
+                    "StartLimitIntervalUSec": "10s", "StartLimitBurst": "5", "OOMPolicy": "stop"}
 GARAGE = POSTGRES | {"Restart": "on-failure", "RestartUSec": "5s"}
 
 
@@ -32,6 +32,7 @@ CASES = {
     "it isn't restarted": (show(POSTGRES), 0, False),
     "it is restarted without a useful limit": (show(GARAGE), 0, False),
     "a stop by hand is undone": (show(RIGHT | {"RestartPreventExitStatus": ""}), 0, False),
+    "it is stopped when one process runs out of memory": (show(RIGHT | {"OOMPolicy": "stop"}), 0, False),
     "there is no such unit": ("", 0, False),
     "the container is down": ("Error: Instance is not running", 1, False),
 }

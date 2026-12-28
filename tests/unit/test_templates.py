@@ -197,7 +197,9 @@ def test_a_service_that_dies_is_restarted_a_limited_number_of_times(rendered):
     assert ini(rendered) == {
         "Unit": {"StartLimitIntervalSec": "1h", "StartLimitBurst": "10"},
         # Whatever ExecStop says afterwards, a service that ended by itself without an error was stopped on purpose.
-        "Service": {"Restart": "on-failure", "RestartSec": "10s", "RestartPreventExitStatus": "0"},
+        # And one that lost a process to the OOM killer goes on: Postgres recovers from that itself.
+        "Service": {"Restart": "on-failure", "RestartSec": "10s", "RestartPreventExitStatus": "0",
+                    "OOMPolicy": "continue"},
     }
 
 
