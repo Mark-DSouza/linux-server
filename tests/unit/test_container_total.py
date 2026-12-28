@@ -1,4 +1,4 @@
-"""roles/incus/tasks/settings.yml: the default cap, and the container total worked out from the RAM.
+"""roles/incus/tasks/settings.yml: the default limits, and the container total worked out from the RAM.
 
 The tasks really run, against a fake `incus` with a few containers. Like Incus 6.0, it
 refuses a total while a container has no cap, or while the caps add up to more.
@@ -17,8 +17,10 @@ from render import REPO
 MIB = 1024 * 1024
 LAPTOP = 3046  # MiB of usable RAM, as Ansible reads it
 SERVICES = {"db": "512MiB", "garage": "256MiB"}
+OTHER_LIMITS = {"limits.processes": "500", "limits.cpu.allowance": "5%"}
 
-# state.json: `containers` (name: cap, or null without one of its own), `default` (the default profile's cap) and `total`.
+# state.json: `containers` (name: cap, or null without one of its own), `default` (the default profile's cap),
+# `limits` (its other limits) and `total`.
 FAKE = """
 import json, sys
 from pathlib import Path
@@ -41,14 +43,16 @@ match args:
         print(json.dumps({"resources": {"memory": {"Limit": -1, "Usage": used * 1024 * 1024}}}))
     case ["list", "--format=csv", "--columns=n,limits.memory"]:
         print("\\n".join(f"{name},{cap or ''}" for name, cap in caps.items()))
-    case ["profile", "get", "default", "limits.memory"]:
-        print(state["default"] or "")
+    case ["query", "/1.0/profiles/default"]:
+        cap = {"limits.memory": state["default"]} if state["default"] else {}
+        print(json.dumps({"name": "default", "config": state["limits"] | cap}))
     case ["project", "get", "default", "limits.memory"]:
         print(state["total"] or "")
     case ["admin", "init", "--preseed"]:
         import yaml
         [profile] = yaml.safe_load(sys.stdin)["profiles"]
-        change(default=profile["config"]["limits.memory"])
+        limits = profile["config"]
+        change(default=limits.pop("limits.memory"), limits=limits)
     case ["project", "set", "default", setting]:
         total = setting.removeprefix("limits.memory=")
         if not all(caps.values()):
@@ -99,9 +103,9 @@ class Server:
 
 @pytest.fixture
 def server(tmp_path):
-    """server(containers, default, total): a server with this state."""
-    def server(containers=SERVICES, default="256MiB", total="2022MiB"):
-        state = {"containers": containers, "default": default, "total": total}
+    """server(containers, default, total, limits): a server with this state."""
+    def server(containers=SERVICES, default="256MiB", total="2022MiB", limits=OTHER_LIMITS):
+        state = {"containers": containers, "default": default, "total": total, "limits": limits}
         (tmp_path / "state.json").write_text(json.dumps(state))
         return Server(tmp_path)
 
@@ -130,6 +134,25 @@ def test_containers_without_a_cap_get_the_default_before_the_total_is_set(server
     server = server(SERVICES | {"old": None}, default=None, total=None)
     assert server.apply() is None
     assert server.changes() == ["admin init --preseed", "project set default limits.memory=2022MiB"]
+
+
+@pytest.mark.parametrize("limits", [
+    # From before these limits, or from a run that was cut off just after it wrote the preseed.
+    {},
+    OTHER_LIMITS | {"limits.processes": "5000"},
+])
+def test_another_limit_that_differs_is_applied(server, limits):
+    server = server(limits=limits)
+    assert server.apply() is None
+    assert server.changes() == ["admin init --preseed"]
+    assert server.apply() is None
+    assert server.changes() == []
+
+
+def test_a_setting_that_the_role_does_not_have_is_left_alone(server):
+    server = server(limits=OTHER_LIMITS | {"user.note": "mine"})
+    assert server.apply() is None
+    assert server.changes() == []
 
 
 def test_a_dry_run_reports_both(server):

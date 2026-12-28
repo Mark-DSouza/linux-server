@@ -102,7 +102,7 @@ READS = {
     ("set -o pipefail; tailscale debug prefs | python3 -c 'import json,sys; "
     'print(json.dumps(json.load(sys.stdin).get("AdvertiseRoutes") or []))\''),
     "incus storage show {{ incus_pool_name }}",
-    "incus profile get default limits.memory",
+    "incus query /1.0/profiles/default",
     "incus project get default limits.memory",
     "incus list --format=csv --columns=n,limits.memory",
     "incus query /1.0/projects/default/state",
