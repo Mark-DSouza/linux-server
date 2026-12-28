@@ -77,6 +77,9 @@ def test_systemd_accepts_the_units(renderer, tool, tmp_path):
     directory = tmp_path / "etc/systemd/system"
     directory.mkdir(parents=True)
     units = [shutil.copy(renderer.template(name), directory) for name in UNITS]
+    drop_in = directory / "garage.service.d/restart.conf"
+    drop_in.parent.mkdir()
+    shutil.copy(renderer.template("incus/service-restart.conf.j2"), drop_in)
     for unit in units:
         for program in re.findall(r"^Exec\w+=[-+!@:]*(/\S+)", Path(unit).read_text(), re.MULTILINE):
             path = tmp_path / program.lstrip("/")
@@ -186,6 +189,15 @@ def test_incus_preseed(rendered):
                 "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},
             },
         }],
+    }
+
+
+@template("incus/service-restart.conf.j2")
+def test_a_service_that_dies_is_restarted_a_limited_number_of_times(rendered):
+    assert ini(rendered) == {
+        "Unit": {"StartLimitIntervalSec": "1h", "StartLimitBurst": "10"},
+        # Whatever ExecStop says afterwards, a service that ended by itself without an error was stopped on purpose.
+        "Service": {"Restart": "on-failure", "RestartSec": "10s", "RestartPreventExitStatus": "0"},
     }
 
 

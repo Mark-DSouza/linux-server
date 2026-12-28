@@ -121,6 +121,7 @@ LEFT_OUT = {
     # They change something: a unit, the WAL and the repository.
     "systemctl stop {{ ufw_rules_rollback_unit }}.timer {{ ufw_rules_rollback_unit }}.service",
     "pgbackrest --stanza={{ pgbackrest_stanza }} check",
+    "systemctl reset-failed {{ restart_service }}",
     # They check or wait for what a real run did just before.
     ("ssh -o BatchMode=yes -o ConnectTimeout=30 -o ControlPath=none "
     "{{ ansible_user | default('root') }}@{{ ansible_host }} true"),

@@ -52,6 +52,14 @@ incus_bridge_dhcp_ranges: 10.77.0.100-10.77.0.254
 incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
 incus_remote: homeserver
 
+# systemd restarts Garage and Postgres when their main process dies, after the
+# delay. After this many starts within the period, a service stays down as failed.
+# The period is long, so that this also stops one that fails minutes after each
+# start. Write times as systemd prints them (10s, 1min 30s, 1h): verify compares them.
+service_restart_delay: 10s
+service_restart_attempts: 10
+service_restart_period: 1h
+
 # Garage S3 (roles/garage), in the `garage` system container on incusbr0.
 # The fixed address (below the DHCP range) keeps the S3 endpoint stable.
 garage_instance: garage
