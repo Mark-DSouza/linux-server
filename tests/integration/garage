@@ -8,7 +8,7 @@ set -euo pipefail
 s3() { tests/target/s3 "$@"; }
 
 tests/target/packaged-incus-client
-tests/target/apply --twice base,incus,garage
+tests/target/apply --twice --skip purge base,incus,garage
 tests/target/verify garage
 
 # Two objects, each stored with the key that owns its bucket. The large one is

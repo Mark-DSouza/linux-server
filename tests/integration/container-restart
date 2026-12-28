@@ -12,7 +12,7 @@ set -euo pipefail
 incus() { ~/.local/bin/incus "$@"; }
 booted() { incus query "homeserver:/1.0/instances/$1" | jq --raw-output .last_used_at; }
 setting() { incus config get "homeserver:$1" "$2"; }
-run() { playbook "$1" site.yml --skip-tags pgbackrest "${@:2}"; }
+run() { playbook "$1" site.yml --skip-tags pgbackrest,purge "${@:2}"; }
 data() {
   tests/target/psql app -c "select count(*), sum(n) from restart_test"
   tests/target/s3 wsl s3 cp --no-progress s3://general/restart-test - | sha256sum

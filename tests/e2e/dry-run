@@ -18,6 +18,7 @@ state() {
   # Of /usr/local only what a server has: a runner also has SDKs there, a minute's worth of files.
   sudo find /etc /root/.ssh /usr/local/{bin,sbin,etc} /usr/share/keyrings /var/cache/homeserver "${files[@]}" | sort
   find ~/.aws ~/.config ~/.local "${files[@]}" | sort
+  dpkg-query --show
   sudo ufw show added
   sudo tailscale debug prefs | jq --compact-output .AdvertiseRoutes
   incus remote list --format csv
@@ -63,6 +64,8 @@ echo "--- Settings that an older version could have left behind"
 # base and ufw_rules. The second rule lets Ansible's own session in.
 echo "# old" | sudo tee --append /etc/ssh/sshd_config.d/00-homeserver.conf /etc/systemd/zram-generator.conf >/dev/null
 sudo rm /etc/apt/apt.conf.d/52homeserver-unattended-upgrades
+sudo apt-get -qq install bolt >/dev/null
+sudo apt-mark auto lvm2 >/dev/null
 sudo ufw allow 8081/tcp comment 'base: no longer declared'
 sudo ufw allow from "$TARGET_ADDRESS" to any port 22 proto tcp comment 'base: SSH, no longer declared'
 # tailscale
@@ -127,6 +130,7 @@ changed: Configure zram swap
 changed: Stop zram swap
 would run: Reset the zram device
 changed: Never restart automatically after upgrades
+changed: Purge the packages that the server doesn't use
 would run: Schedule ufw disable in 10min in case SSH is cut off
 would run: Delete stale rules (allow 8081/tcp comment 'base: no longer declared')
 would run: Cancel the rollback timer
