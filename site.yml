@@ -18,6 +18,8 @@
   force_handlers: true
   roles:
     - { role: base, tags: [base] }
+    # Before the services it protects: settings for one that isn't there yet do nothing.
+    - { role: host_reserve, tags: [host_reserve] }
     - { role: tailscale, tags: [tailscale] }
     - { role: incus, tags: [incus] }
     - { role: garage, tags: [garage] }

@@ -203,7 +203,7 @@ def test_incus_preseed(rendered):
         "storage_pools": [{"name": "default", "driver": "btrfs", "config": {"size": "300GiB"}}],
         "profiles": [{
             "name": "default",
-            "config": {"limits.memory": "256MiB"},
+            "config": {"limits.memory": "256MiB", "limits.processes": "500", "limits.cpu.allowance": "5%"},
             "devices": {
                 "root": {"type": "disk", "path": "/", "pool": "default"},
                 "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},

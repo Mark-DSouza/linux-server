@@ -26,7 +26,7 @@ state() {
     ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
   systemctl list-units --all --plain --no-legend 'homeserver-*'
   incus project get homeserver:default limits.memory
-  incus profile get homeserver:default limits.memory
+  incus query homeserver:/1.0/profiles/default | jq .config
   for instance in garage db; do
     incus config show "homeserver:$instance"
     in_instance "$instance" find /etc /usr/local "${files[@]}" | sort
@@ -71,6 +71,8 @@ sudo apt-get -qq install bolt >/dev/null
 sudo apt-mark auto lvm2 >/dev/null
 sudo ufw allow 8081/tcp comment 'base: no longer declared'
 sudo ufw allow from "$TARGET_ADDRESS" to any port 22 proto tcp comment 'base: SSH, no longer declared'
+# host_reserve
+sudo rm /etc/systemd/system/user.slice.d/50-homeserver-reserve.conf
 # tailscale
 sudo ufw delete allow in on tailscale0 to any port 8443 proto tcp
 echo old | sudo tee --append /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
@@ -143,6 +145,7 @@ changed: Restart after a kernel panic
 would run: Schedule ufw disable in 10min in case SSH is cut off
 would run: Delete stale rules (allow 8081/tcp comment 'base: no longer declared')
 would run: Cancel the rollback timer
+changed: Reserve memory and CPU time for the host's groups
 changed: Add Tailscale's apt signing key
 changed: Turn on IPv4 forwarding
 would run: Advertise 10.77.0.0/24
@@ -151,7 +154,7 @@ changed: Write the Incus preseed
 would run: Initialise Incus from the preseed
 would run: Set the container total
 would run: Make homeserver the WSL client's default remote
-would run: Set the memory limit, autostart and nesting (boot.autostart=true)
+would run: Set the limits, autostart and nesting (boot.autostart=true)
 would run: Restart garage for its new settings
 changed: Write /etc/garage.toml
 changed: Restart garage.service when it dies

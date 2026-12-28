@@ -55,6 +55,11 @@ check_no_crash_memory  skipped: a runner never reserved any, so this would show 
 check_graphics_driver  skipped: a runner has no AMD graphics
 check_firmware_updates  skipped: a runner has no firmware that fwupd can update
 
+# --- host reserve
+check_host_memory_protected
+check_host_session_protected
+check_host_cpu_first
+
 # --- incus
 check_incus_pool_btrfs_loop
 check_incus_bridge
@@ -65,9 +70,10 @@ check_incus_remote_trusted
 check_incus_remote_address
 check_incus_container_total
 check_incus_refuses_too_large
+check_incus_process_limits
 check_incus_launch
 check_incus_exec
-check_incus_default_cap
+check_incus_default_limits
 check_incus_dhcp
 check_incus_listener
 check_incus_reach_from_wsl
