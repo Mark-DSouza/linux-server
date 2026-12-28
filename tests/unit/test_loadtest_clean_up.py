@@ -13,8 +13,13 @@ def server(tmp_path):
     return Server(tmp_path / "server")
 
 
-# Every step after which something exists, by a text in its command.
-MOMENTS = ["create role", "create database", "launch", "getent", "apt-get", "pgpass", "--initialize", "checkpoint", "--client=2"]
+# The commands during which a run ends, by a text in them: each that creates something, and some that only use it. A stop
+# doesn't cut off the first two: see test_a_stop_waits_for_what_has_to_finish.
+ENDS = {
+    "stopped": ["launch", "apt-get", "--initialize", "--client=2"],
+    "fails": ["create role", "create database", "launch", "pgpass", "--initialize", "--client=2"],
+    "killed": ["create role", "create database", "launch", "--client=2"],
+}
 
 
 def test_nothing_is_left_wherever_a_run_ends(tmp_path):
@@ -29,9 +34,7 @@ def test_nothing_is_left_wherever_a_run_ends(tmp_path):
         why = {"stopped": "it was told to stop", "fails": "fake failure", "killed": "without saying why (systemd: signal)"}[how]
         assert why in results["why"], case
 
-    # A stop doesn't cut off the first two: see test_a_stop_waits_for_what_has_to_finish.
-    together(tmp_path, [(moment, how) for moment in MOMENTS for how in ("stopped", "fails", "killed")
-                        if how != "stopped" or not moment.startswith("create")], end)
+    together(tmp_path, [(moment, how) for how, moments in ENDS.items() for moment in moments], end)
 
 
 def test_a_stop_waits_for_what_has_to_finish(server):

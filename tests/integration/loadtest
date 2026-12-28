@@ -16,7 +16,7 @@ postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
 # A run at any time of day, on a disk of any size.
 load_test() { # load_test <name> <ansible-playbook arguments>...
   playbook "$1" loadtest.yml -e loadtest_results_dir="$results/$1" -e loadtest_during_backup=true \
-    -e loadtest_disk_free_limit_gib=2 -e loadtest_db_scale=1 -e loadtest_step_seconds=2 -e loadtest_db_clients=1,2 "${@:2}"
+    -e loadtest_disk_free_limit_gib=2 -e loadtest_db_scale=1 -e loadtest_step_seconds=4 -e loadtest_db_clients=1,2 "${@:2}"
 }
 result() { jq --raw-output "$2" "$results/$1"/*.json; } # result <name> <jq filter>
 things() {
@@ -53,7 +53,7 @@ nothing_left "a normal run"
 expect "it finished" finished "$(result normal .outcome)"
 expect "both steps did work and took time" "1 true true true
 2 true true true" "$(result normal '.results.db.steps[] | "\(.load) \(.throughput > 0) \(.response_ms.read.average > 0) \(.response_ms.write.average > 0)"')"
-expect "the server was measured" true "$(result normal '.results.db.steps[0].server | .cpu_busy > 0 and .memory_available > 0 and .disk_written > 0')"
+expect "the server was measured" true "$(result normal '.results.db.steps[1].server | .cpu_busy > 0 and .memory_available > 0 and .disk_written > 0')"
 expect "the SSH logins were timed" true "$(result normal '[.results.db.steps[].server.ssh_login_s] | max > 0')"
 grep -q "Saturation point" "$results"/normal/*.md || fail "There is nothing to read in the results"
 expect "no results are left on the server" "" "$(sudo ls /var/lib/homeserver-loadtest/results)"

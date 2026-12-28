@@ -196,7 +196,7 @@ class Server:
         return {
             "args": [sys.executable, "-B", str(self.root / "program/loadtest"), *arguments],
             "env": os.environ | {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "SERVER": str(self.root),
-                                 "LOADTEST_ROOT": str(self.root), "LOADTEST_PATIENCE": "2"} | env,
+                                 "LOADTEST_ROOT": str(self.root), "LOADTEST_PATIENCE": "1"} | env,
             "text": True,
         }
 
