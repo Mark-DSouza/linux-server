@@ -23,7 +23,7 @@ tests/                          checks for WSL, and tests that only run in CI (s
 .github/workflows/ci.yml        runs them all on every push
 callback_plugins/               adds a summary to a dry run
 docs/adr/                       why some things are the way they are
-site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
+site.yml                        applies the roles in order (base → host_reserve → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
 ```
@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, the container total, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, what the host reserve sets, the default container limits and the container total, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -142,12 +142,12 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
-| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory harms only itself. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory, or runs a fork bomb, harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. The [host reserve](#who-goes-first) under load: new logins stay quick while the containers use all of the CPU or the whole container total, and the CPU is shared by priority. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
-| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, a new backup succeeds, and a further run changes nothing. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, `db` gets its other limits without a restart, a new backup succeeds, and a further run changes nothing. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
@@ -276,7 +276,7 @@ The laptop has 3.0 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
 - **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
-- `verify` launches a small Ubuntu container with the default cap and deletes it afterwards; it never starts a VM.
+- `verify` launches a small Ubuntu container with the default limits and deletes it afterwards; it never starts a VM.
 
 Containers can't take the memory that the host needs:
 
@@ -293,6 +293,28 @@ Containers can't take the memory that the host needs:
 - A process that takes too much is killed inside its own container. A container with a cap gets no swap.
 - A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
 - If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
+
+### Who goes first
+
+When containers and host want more than there is, they get it in this order: **the host, `db`, `garage`, all other containers**.
+
+| | Memory that stays in RAM | CPU weight | Processes |
+|---|---|---|---|
+| Host services (`system.slice`) | 268 MiB | 1000 | |
+| Logins (`user.slice`) | 64 MiB | 1000 | |
+| systemd itself (`init.scope`) | 32 MiB | 1000 | |
+| `db` | | 100 | 1000 |
+| `garage` | | 50 | 1000 |
+| Any other container | | 5 | 500 |
+
+The numbers are in `inventory/group_vars/all/vars.yml`. The `host_reserve` role applies the host's, the `incus`, `garage` and `database` roles those of the containers. None of them restarts anything.
+
+- **CPU:** no core is set aside. A weight only counts while others want the CPU too, so a single busy container gets all of it. With everything busy, `db` gets twice as much as `garage` and 20 times as much as any other container. `garage` is guaranteed its share, because the others count for so little: next to `db` and 10 busy containers it still gets a quarter of what the host leaves.
+- **Memory:** the container total already keeps containers out of the host reserve. Of that, the memory in the table is also never swapped out or dropped when the host itself runs short. It's divided over SSH, Tailscale, Incus, Wi-Fi, name resolution and what a login needs (`host_protected_services`), and may be at most half of `host_reserve_memory`, or the role stops.
+- **Processes:** threads count too. A fork bomb stops at the limit of its container. In a container, systemd gives each service 15% of the limit: 75 with the default, 150 in `db` and `garage`. A service that says it can't create a thread or fork needs a higher limit, for example `incus config set web limits.processes=1000`.
+- To move another container up, give it a weight below garage's 50: `incus config set web limits.cpu.allowance=20%`. In spite of its name, a percentage is a weight and not a cap. Leave `limits.cpu.priority` alone: here it hardly changes anything.
+- A VM is outside all this. It runs as part of the Incus service, so its CPU time counts as the host's.
+- These settings only control resources. The role changes nothing in the settings for SSH, the firewall or the network.
 
 ## Garage (S3)
 
@@ -360,7 +382,7 @@ The role recreates/reinstalls everything in the container; the objects on `garag
 
 ### When a container's settings change
 
-Incus applies a new memory cap for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+Incus applies a new memory cap, process limit or CPU weight for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
 
 If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
 
@@ -368,7 +390,7 @@ If the service doesn't stop cleanly, the run fails, and the container stays up w
 
 The `database` role (`--tags database`) runs PostgreSQL in its own system container `db`:
 
-- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
+- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, [first of the containers](#who-goes-first) for the CPU, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
 - **Data:** the custom storage volume `db-data` (pool `default`) is mounted at `/var/lib/postgresql`, so it holds the cluster (`18/main`). The `postgres` account has the fixed uid/gid 450, so a new container owns the files on it.
 - **PostgreSQL:** Ubuntu 26.04's package (PostgreSQL 18). Small-RAM settings (`shared_buffers=128MB`, `work_mem=4MB`, `max_connections=30`, …) are `db_settings` in `roles/database/defaults/main.yml`, written to `conf.d/10-homeserver.conf`; other tickets add their own `conf.d` files.
 - **Access:** listens on the container's addresses; `pg_hba.conf` allows TCP logins only from `10.77.0.0/24` (`db_hba_networks`), with `scram-sha-256`, plus loopback and peer logins inside the container. Connections from WSL come through the Tailscale subnet router, which SNATs them, so Postgres sees them from the host's bridge address `10.77.0.1` (`inet_client_addr()`), not a `100.x` Tailscale address; the bridge rule covers them. Nothing on the LAN can reach it (ufw routes only `tailscale0` → `incusbr0`).
