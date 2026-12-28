@@ -184,6 +184,8 @@ class Check:
             return
         boots = json.loads(self.run("journalctl", "--list-boots", "--output=json", "--no-pager"))
         ids = [b["boot_id"] for b in boots]
+        if ids[-1:] != [boot]:
+            raise Unknown("the journal doesn't have this start yet")
         # If the last one isn't known, or its journal is gone, only the latest restart counts.
         first = ids.index(self.state["boot"]) if self.state["boot"] in ids else max(len(ids) - 2, 0)
         found = []

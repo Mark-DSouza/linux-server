@@ -122,7 +122,7 @@ def test_nothing_to_acknowledge(server):
 def crash(server, *, last_sign=300, down=60):
     """The server stops without a shutdown, and has started again since. Returns the time of that start."""
     server.log("a last line before it", server.now - last_sign)
-    server.boot(f"boot-after-{server.booted}", server.now - last_sign + down)
+    server.boot(f"{server.booted}x", server.now - last_sign + down)
     return server.now - last_sign + down
 
 
@@ -196,6 +196,15 @@ def test_restarts_between_two_checks_are_all_counted(server):
     [problem] = server.problems()
     assert problem.startswith("host: it restarted and nobody asked for that")
     assert f"2 times, from {clock(first)} to {clock(second)}" in problem
+
+
+def test_a_restart_that_the_journal_does_not_list_yet_is_not_missed(server):
+    server.check()
+    server.log("a last line before it", server.now - 300)
+    server.write("proc/sys/kernel/random/boot_id", "boot3\n")
+    assert without_time(server.problems()) == ["host: the journal can't be read, so killed processes and restarts don't show up here"]
+    server.boot("boot3", server.now - 240)
+    assert "it restarted and nobody asked for that" in server.problems()[0]
 
 
 def test_restarts_from_before_the_first_check_are_not_reported(server):

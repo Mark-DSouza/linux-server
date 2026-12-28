@@ -7,6 +7,11 @@ Type=oneshot
 ExecStart=/usr/local/sbin/homeserver-health check
 # For the incus command.
 Environment=HOME=/root
+# Not a few lines in the journal every few minutes, only what goes wrong.
+StandardOutput=null
+StandardError=journal
+SyslogLevel=err
+LogLevelMax=notice
 # It may wait for a check that was started by hand, and then takes 2 minutes at most.
 TimeoutStartSec=5min
 # What it reads comes from containers too, and mustn't fill up the server's memory.

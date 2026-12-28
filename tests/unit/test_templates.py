@@ -374,6 +374,8 @@ def test_health_check_service(rendered):
     assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-health check"
     # A oneshot service has no time limit of its own, and one that hangs would be the last.
     assert unit["Service"]["TimeoutStartSec"] == "5min"
+    # Python's errors have to pass the filter that keeps the rest out of the journal.
+    assert (unit["Service"]["SyslogLevel"], unit["Service"]["LogLevelMax"]) == ("err", "notice")
 
 
 @template("health/homeserver-health.timer.j2")
