@@ -28,7 +28,7 @@ up="up --auth-key=HIDDEN --hostname=homeserver --accept-dns=false --advertise-ro
   || fail "The role would use the real tailscale to join"
 
 # The layer below, in a run of its own: the runs from here on are only the tailscale role.
-tests/target/apply base
+tests/target/apply --skip purge base
 
 # A join that fails, with a message that repeats the key.
 sudo mkdir -p -m 700 "$fake"
@@ -61,7 +61,7 @@ routes() { real debug prefs | jq -c .AdvertiseRoutes; }
 [ "$(routes)" = '["10.77.0.0/24"]' ] || fail "The real node advertises $(routes)"
 echo "ok: the real node is logged out and advertises the Incus subnet"
 
-tests/target/verify base,tailscale
+tests/target/verify --skip purge base,tailscale
 
 real set --hostname=renamed --advertise-routes=
 tests/target/apply tailscale

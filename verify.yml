@@ -526,6 +526,93 @@
       failed_when: >-
         check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
 
+- name: "Verify: purge"
+  hosts: homeserver
+  gather_facts: false
+  tags: [base, purge]
+  ignore_errors: true
+  tasks:
+    - name: "purge: the packages that the server doesn't use are gone"
+      # Prints the ones that are there, also if only their configuration is.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        states=$(dpkg-query --show --showformat='${db:Status-Status} ${Package}\n' -- \
+          {{ purge_packages | reject('in', purge_exceptions) | join(' ') }}) || [ $? -eq 1 ]
+        awk 'NF && $1 != "not-installed" {print $2}' <<<"$states"
+      args:
+        executable: /bin/bash
+      register: check_purged_packages_gone
+      changed_when: false
+      failed_when: check_purged_packages_gone.rc != 0 or check_purged_packages_gone.stdout | length > 0
+
+    - name: "purge: an automatic clean-up would keep the packages that the server needs"
+      # Prints the ones that it would remove now, or could once nothing else needs them.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        keep=$(printf '%s\n' {{ keep_packages | join(' ') }})
+        manual=$(apt-mark showmanual {{ keep_packages | join(' ') }})
+        removed=$(apt-get --simulate autoremove | awk '$1 == "Remv" || $1 == "Purg" {print $2}')
+        while read -r package; do
+          grep -qxF "$package" <<<"$manual" || echo "$package is not marked as manually installed"
+          ! grep -qxF "$package" <<<"$removed" || echo "$package would be removed"
+        done <<<"$keep"
+      args:
+        executable: /bin/bash
+      register: check_kept_packages_protected
+      changed_when: false
+      failed_when: check_kept_packages_protected.rc != 0 or check_kept_packages_protected.stdout | length > 0
+
+    - name: "purge: the journal is written to disk"
+      # Without rsyslog it's the only log.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        line="verify $(date +%s.%N)"
+        logger --tag homeserver-verify "$line"
+        journalctl --sync
+        journalctl --directory="/var/log/journal/$(cat /etc/machine-id)" --identifier=homeserver-verify \
+          --since=-5min --output=cat | grep -xF "$line"
+      args:
+        executable: /bin/bash
+      register: check_journal_on_disk
+      changed_when: false
+
+    - name: "purge: the boot menu reserves no memory for crash dumps"
+      ansible.builtin.command: grep crashkernel= /boot/grub/grub.cfg
+      register: check_boot_menu_without_crash_memory
+      changed_when: false
+      failed_when: check_boot_menu_without_crash_memory.rc != 1
+
+    # This one and the next fail until the server has restarted after the purge.
+    - name: "purge: no memory is reserved for crash dumps"
+      tags: [laptop_hardware]
+      ansible.builtin.command: cat /sys/kernel/kexec_crash_size
+      register: check_no_crash_memory
+      changed_when: false
+      failed_when: check_no_crash_memory.rc != 0 or check_no_crash_memory.stdout != '0'
+
+    - name: "purge: only the graphics driver that the screen uses is loaded"
+      tags: [laptop_hardware]
+      ansible.builtin.command: lsmod
+      register: check_graphics_driver
+      changed_when: false
+      vars:
+        modules: "{{ check_graphics_driver.stdout_lines | map('split') | map('first') | list }}"
+      failed_when: >-
+        check_graphics_driver.rc != 0 or
+        'radeon' not in modules or 'amdgpu' in modules
+
+    - name: "purge: fwupd finds the EFI partition, which firmware updates need"
+      tags: [laptop_hardware]
+      ansible.builtin.command: fwupdmgr get-plugins --json --no-metadata-check --no-remote-check
+      register: check_firmware_updates
+      changed_when: false
+      vars:
+        plugins: "{{ (check_firmware_updates.stdout | from_json).Plugins }}"
+      failed_when: >-
+        check_firmware_updates.rc != 0 or
+        plugins | selectattr('Name', 'equalto', 'uefi_capsule') | list | length == 0 or
+        'esp-not-found' in plugins | map(attribute='Flags', default=[]) | flatten
+
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false

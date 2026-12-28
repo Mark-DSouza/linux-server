@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, what stops the purge, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -139,7 +139,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
-| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. The purge removes what's on the list, and stops before it removes anything else. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
@@ -164,8 +164,9 @@ These tests refuse to run in WSL. To try a fix, push it to a branch.
 
 ### What CI doesn't prove
 
-- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset.
-- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server.
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset, the graphics driver, firmware updates.
+- **Removing `cloud-init`.** The runner's own agent needs it, so it stays there (`purge_exceptions`).
+- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server, or that the memory for crash dumps is free after a restart.
 - **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
 So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
@@ -226,8 +227,33 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
 | Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
+| Unused packages and memory | purged, or kept from loading: see [What was removed](#what-was-removed). The journal is kept on disk (`/var/log/journal`). | `purge` |
 
-Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps, and the graphics driver in `purge`; only CI sets it.
+
+### What was removed
+
+The base role purges what a standard Ubuntu Server has and this laptop doesn't use. The list is `purge_packages` in `inventory/group_vars/all/vars.yml`.
+
+| What | Why |
+|---|---|
+| `kdump-tools`, and the 320 MB of RAM reserved at boot for it | Crash dumps were switched off. |
+| The `amdgpu` driver (kept from loading, about 21 MB) | The screen runs on `radeon`. |
+| `snapd` with its snaps | Its only app was a checker for Ubuntu's hardware certification. |
+| `networkd-dispatcher` | Its only hook tells `chrony` when the network comes or goes. `chrony` keeps trying without it. |
+| `upower`, `modemmanager`, `multipath-tools`, `open-iscsi`, `bolt` | For desktops, modems, storage arrays and Thunderbolt. |
+| `rsyslog` | It wrote a second copy of the journal. Read the logs with `journalctl`. Its old files in `/var/log` (`syslog`, `auth.log`, `kern.log`) stay, and can be deleted. |
+| `open-vm-tools`, `cloud-init` (and `cloud-init-base`, its contents) | For virtual machines, and for the first boot. |
+| `lxd-installer`, `lxd-agent-loader` | For LXD. This server has Incus. |
+| `packagekit`, `software-properties-common` | For graphical package managers. The second one needs the first, and is only the command `add-apt-repository`. |
+| `apport`, `apport-core-dump-handler` | Crash reports to Ubuntu. |
+
+- **Before it removes anything,** the role simulates the purge. If apt would also remove (or install) a package that isn't on the list, the run stops and names it. The only others allowed are the metapackages `ubuntu-server` and `ubuntu-server-minimal`, which have no files of their own.
+- **To see what would go,** run `ansible-playbook site.yml --tags purge --check --diff`: it prints `To purge: …`.
+- **The memory and the driver need a restart.** Until then `verify.yml` fails on `no_crash_memory` and `graphics_driver`.
+- **Kept on purpose** (`keep_packages`): `lvm2`, `polkitd`, `wpasupplicant`, `unattended-upgrades`, `fwupd`, `udisks2`, `sysstat`, `systemd-resolved` and `chrony`. They are marked as manually installed, because nothing else may need them now that the metapackages are gone. The libraries that the purged packages used are still there. `sudo apt autoremove` removes them and is safe: `verify.yml` checks that it would leave these packages alone.
+- **`udisks2` stays for `fwupd`,** which finds the EFI partition with it. Without it there are no updates for the BIOS or for Secure Boot's list of revoked keys.
+- **Firmware updates:** `fwupdmgr update`, by hand. Without `upower`, `fwupd` doesn't check the power supply or the battery any more, so make sure the charger is plugged in.
 
 ### Watchdog and kernel panics
 

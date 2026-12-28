@@ -93,6 +93,11 @@ def test_a_real_run_has_no_summary(summary):
 READS = {
     "ls -d /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode",
     "cat {{ base_conservation_switch.stdout_lines[0] }}",
+    'test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"',
+    # Asks `dpkg-query` and `apt-get --simulate`.
+    ("purge-preview.sh {{ purge_packages | reject('in', purge_exceptions) | join(' ') | quote }} "
+    "{{ purge_metapackages | join(' ') | quote }}"),
+    "grep --quiet crashkernel= /boot/grub/grub.cfg",
     "ufw show added",
     # Asks `ss` and `ip`.
     "ssh_session_rules.py {{ ufw_rules_stale | to_json | quote }}",

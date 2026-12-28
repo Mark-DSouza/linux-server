@@ -46,6 +46,15 @@ check_disk_usage_warning
 check_btop
 check_battery_conservation  skipped: a runner has no battery
 
+# --- purge
+check_purged_packages_gone
+check_kept_packages_protected
+check_journal_on_disk
+check_boot_menu_without_crash_memory
+check_no_crash_memory  skipped: a runner never reserved any, so this would show nothing
+check_graphics_driver  skipped: a runner has no AMD graphics
+check_firmware_updates  skipped: a runner has no firmware that fwupd can update
+
 # --- incus
 check_incus_pool_btrfs_loop
 check_incus_bridge

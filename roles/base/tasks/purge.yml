@@ -1,0 +1,96 @@
+# Free the memory that goes to things the server doesn't use: packages
+# (purge_packages), the memory reserved at boot for crash dumps, and a second
+# graphics driver. The last two take effect at the next restart.
+- name: Mark the packages to keep as manually installed
+  ansible.builtin.apt:
+    name: "{{ keep_packages }}"
+    state: present
+    install_recommends: false
+    lock_timeout: 600
+
+# rsyslog writes a second copy of the logs. Before it goes, the first one has to
+# be on disk.
+- name: Create the journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep the journal on disk
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/50-homeserver.conf
+    content: |
+      # Managed by Ansible (base role).
+      [Journal]
+      Storage=persistent
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: See whether the journal is on disk already
+  ansible.builtin.shell: test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"
+  register: base_journal_on_disk
+  changed_when: false
+  check_mode: false
+  failed_when: base_journal_on_disk.rc > 1
+
+# Not a handler: it has to happen before the purge.
+- name: Move the journal to disk
+  ansible.builtin.shell: >-
+    systemctl restart systemd-journald && journalctl --flush &&
+    test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"
+  changed_when: true
+  when: base_journal_on_disk.rc != 0
+
+- name: Simulate the purge, and stop if it would remove anything unexpected
+  ansible.builtin.script:
+    cmd: >-
+      purge-preview.sh {{ purge_packages | reject('in', purge_exceptions) | join(' ') | quote }}
+      {{ purge_metapackages | join(' ') | quote }}
+  register: base_purge
+  changed_when: false
+  check_mode: false
+
+- name: List the packages that go
+  ansible.builtin.debug:
+    msg: "To purge: {{ base_purge.stdout_lines | join(', ') }}"
+  when: base_purge.stdout_lines | length > 0
+
+# The simulated list itself, so this can't remove more than that.
+- name: Purge the packages that the server doesn't use
+  ansible.builtin.apt:
+    name: "{{ base_purge.stdout_lines }}"
+    state: absent
+    purge: true
+    lock_timeout: 600
+  when: base_purge.stdout_lines | length > 0
+
+# kdump-tools updates the boot menu when it's removed, but its own setting is
+# still there at that moment, so the menu keeps reserving memory.
+- name: See whether the boot menu reserves memory for crash dumps
+  ansible.builtin.command:
+    argv: [grep, --quiet, crashkernel=, /boot/grub/grub.cfg]
+  register: base_crash_memory
+  changed_when: false
+  check_mode: false
+  failed_when: base_crash_memory.rc > 1
+
+- name: Stop reserving memory for crash dumps
+  ansible.builtin.shell: update-grub && ! grep crashkernel= /boot/grub/grub.cfg
+  changed_when: true
+  when: base_crash_memory.rc == 0
+
+# amdgpu loads as well as radeon, which drives the screen. Neither is in the
+# initramfs, so this doesn't need a new one.
+- name: Keep the unused graphics driver from loading
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/homeserver-amdgpu.conf
+    content: |
+      # Managed by Ansible (base role). The screen runs on radeon.
+      blacklist amdgpu
+    owner: root
+    group: root
+    mode: "0644"
+  when: laptop_hardware | bool

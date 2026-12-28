@@ -16,7 +16,7 @@ verify_backups() {
 }
 
 tests/target/packaged-incus-client
-tests/target/apply --twice base,incus,garage,database
+tests/target/apply --twice --skip purge base,incus,garage,database
 verify_backups database
 
 # --- The db container is deleted and rebuilt
