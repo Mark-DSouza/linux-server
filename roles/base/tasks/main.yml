@@ -35,3 +35,8 @@
 - name: Battery
   ansible.builtin.import_tasks: battery.yml
   tags: [battery]
+
+# Last, so that a purge that stops the run doesn't keep the settings above from being applied.
+- name: Unused packages and memory
+  ansible.builtin.import_tasks: purge.yml
+  tags: [purge]

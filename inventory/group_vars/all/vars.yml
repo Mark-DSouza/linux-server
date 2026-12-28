@@ -29,6 +29,45 @@ laptop_hardware: true
 wifi_interface: wlp2s0
 ethernet_interface: enp1s0
 
+# Packages that the server doesn't use, purged by the base role. README, "What was
+# removed", says why, and what else they are for.
+purge_packages:
+  - kdump-tools
+  - snapd
+  - networkd-dispatcher
+  - upower
+  - modemmanager
+  - multipath-tools
+  - rsyslog
+  - open-iscsi
+  - open-vm-tools
+  - lxd-installer
+  - lxd-agent-loader
+  - cloud-init
+  - cloud-init-base  # what the cloud-init package consists of
+  - packagekit
+  - software-properties-common  # add-apt-repository, which needs packagekit
+  - apport
+  - apport-core-dump-handler  # needs apport
+  - bolt
+# Of these, the ones to leave alone. Only CI has any.
+purge_exceptions: []
+# Metapackages that apt removes along with them. A run stops, and removes nothing,
+# if apt would remove any package that is in neither list.
+purge_metapackages: [ubuntu-server, ubuntu-server-minimal]
+# Packages that nothing else may hold on to once those metapackages are gone. They
+# are marked as manually installed, so `apt autoremove` leaves them.
+keep_packages:
+  - lvm2  # the root disk
+  - polkitd
+  - wpasupplicant  # Wi-Fi
+  - unattended-upgrades
+  - fwupd
+  - udisks2  # fwupd finds the EFI partition with it, and updates no UEFI firmware without
+  - sysstat
+  - systemd-resolved  # name resolution
+  - chrony  # the clock
+
 # ideapad battery conservation mode (charge limit ~60%). On since the battery
 # was replaced (2026-12-26).
 battery_conservation_mode: true
