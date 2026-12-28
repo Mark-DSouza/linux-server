@@ -83,6 +83,7 @@ incus remote switch local
 # garage. The lines next to the secrets change, so that a diff would show them.
 incus config set homeserver:garage boot.autostart=false
 in_instance garage sed -i 's/^\(rpc_secret\|admin_token\) = .*/&\n# old/' /etc/garage.toml
+in_instance garage sh -c "echo '# old' >>/etc/systemd/system/garage.service.d/restart.conf"
 rm ~/.aws/credentials
 # database, with a bucket, a key and a database that are new in this version
 incus config set homeserver:db limits.memory=400MiB
@@ -90,6 +91,7 @@ rm ~/.local/bin/psql
 conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
 in_db sed -i 's/^max_connections = .*/max_connections = 20/' "$conf_d/10-homeserver.conf"
 in_db sh -c "echo '# old' >>${conf_d%/conf.d}/pg_hba.conf"
+in_db sh -c "echo '# old' | tee --append /etc/systemd/system/postgresql@*.service.d/restart.conf >/dev/null"
 { echo "vault_garage_photos_key_id GK$(openssl rand -hex 12)"
   echo "vault_garage_photos_secret_key $(openssl rand -hex 32)"
   echo "vault_db_password_shop $(openssl rand -hex 16)"; } >>"$TARGET_STATE/secrets"
@@ -152,6 +154,7 @@ would run: Make homeserver the WSL client's default remote
 would run: Set the memory limit, autostart and nesting (boot.autostart=true)
 would run: Restart garage for its new settings
 changed: Write /etc/garage.toml
+changed: Restart garage.service when it dies
 changed: Restart garage
 would run: Create missing buckets
 would run: Import new keys with their IDs and secrets from Vault
@@ -164,6 +167,7 @@ would run: Unpack the client packages
 changed: Write the psql wrapper
 changed: Tune PostgreSQL for small RAM
 changed: Allow scram-sha-256 logins from 10.77.0.0/24
+changed: Restart postgresql@18-main.service when it dies
 changed: Check that PostgreSQL uses the settings in its files
 changed: Reload PostgreSQL, or restart it if a changed setting needs that (dry run only)
 changed: Create the declared roles

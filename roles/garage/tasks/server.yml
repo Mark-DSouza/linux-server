@@ -86,6 +86,15 @@
         mode: "0644"
       notify: Restart garage
 
+    # Replaces the restart settings in garage.service. Those stay there, because a
+    # change to that file restarts Garage.
+    - name: Restart Garage when it dies
+      vars:
+        restart_service: garage.service
+      ansible.builtin.import_role:
+        name: incus
+        tasks_from: restart-service.yml
+
     - name: Enable and start garage
       ansible.builtin.systemd_service:
         name: garage

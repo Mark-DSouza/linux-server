@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Postgres and Garage restart themselves. tests/integration/backup runs this on its
+# server.
+# - Their main process is killed while rows and objects are being written. Both
+#   work again by themselves, and everything that was confirmed is still there.
+# - A query uses more memory than db has. Postgres recovers by itself, without a
+#   restart by systemd, and the confirmed rows are still there.
+# - A deliberate stop stays stopped, also Postgres's own pg_ctlcluster.
+# - One that can't start is given up after 10 attempts, and applying the role starts
+#   it again. Applying new restart settings doesn't restart a running service.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+postgres=postgresql@$(in_db ls /etc/postgresql)-main.service
+unit() { case $1 in db) echo "$postgres" ;; garage) echo garage.service ;; esac; }
+show() { in_instance "$1" systemctl show --property="$2" --value "$(unit "$1")"; }
+both() { "$@" db; "$@" garage; }
+wait_for() { # wait_for <seconds> <what> <command>...
+  local end=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@"; do
+    [ "$SECONDS" -lt "$end" ] || fail "$what: not within the time"
+    sleep 1
+  done
+}
+kill_main() { in_instance "$1" sh -c "kill -KILL \$(systemctl show --property=MainPID --value $(unit "$1"))"; }
+
+work=$TARGET_STATE/service-restart
+mkdir "$work"
+
+echo "--- The main processes are killed"
+tests/target/psql app -c "create table kill_test (n integer primary key)"
+
+# Write 1, 2, 3... until told to stop, and note each one that was confirmed.
+write_row() { timeout 20 tests/target/psql app -c "insert into kill_test values ($1)"; }
+write_object() { echo "object $1" | AWS_MAX_ATTEMPTS=1 timeout 20 tests/target/s3 wsl s3 cp - "s3://general/kill-test/$1"; }
+write_until_stopped() { # write_until_stopped <instance> <command>
+  local n=0
+  while [ ! -e "$work/stop" ]; do
+    n=$((n + 1))
+    if "$2" "$n" >>"$work/$1.log" 2>&1; then echo "$n" >>"$work/$1.confirmed"; else sleep 0.2; fi
+  done
+}
+confirmed() { cat "$work/$1.confirmed" 2>/dev/null | wc -l; }
+has_confirmed() { [ "$(confirmed "$1")" -ge "$2" ]; }
+
+trap 'touch "$work/stop"' EXIT # also when this test fails
+write_until_stopped db write_row &
+writers=($!)
+write_until_stopped garage write_object &
+writers+=($!)
+for instance in db garage; do
+  wait_for 60 "$instance confirms writes" has_confirmed "$instance" 5
+done
+declare -A killed
+for instance in db garage; do
+  killed[$instance]=$(show "$instance" MainPID)
+  kill_main "$instance"
+done
+# A write that started before the kill can still be noted just after it.
+sleep 2
+for instance in db garage; do
+  wait_for 60 "$instance confirms writes again" has_confirmed "$instance" $(($(confirmed "$instance") + 5))
+  [ "$(show "$instance" MainPID)" != "${killed[$instance]}" ] || fail "$instance: the main process was not killed"
+  echo "ok: $instance works again after its main process was killed"
+done
+touch "$work/stop"
+wait "${writers[@]}"
+trap - EXIT
+
+lost() { # lost <instance>: the confirmed writes that are not among those on stdin
+  sort >"$work/$1.found"
+  sort "$work/$1.confirmed" | comm -23 - "$work/$1.found"
+}
+expect "every confirmed row is still there" "" "$(tests/target/psql app -c "select n from kill_test" | lost db)"
+tests/target/s3 wsl s3 cp --recursive --no-progress s3://general/kill-test "$work/objects" >/dev/null
+# An object counts when its content is right too.
+expect "every confirmed object is still there" "" "$(cd "$work/objects" && grep -rhoP '^object \K\d+$' . | lost garage)"
+tests/target/psql app -c "drop table kill_test"
+tests/target/s3 wsl s3 rm --recursive --quiet s3://general/kill-test
+
+echo "--- A query runs out of memory"
+# How often the kernel killed a process of Postgres for lack of memory. systemd reads the same counter.
+oom_kills() { in_db sh -c "sed -n 's/^oom_kill //p' /sys/fs/cgroup\$(systemctl show --property=ControlGroup --value $postgres)/memory.events"; }
+run_state() { echo "$(show db MainPID) $(show db NRestarts) $(show db ActiveState)"; }
+recovered() { tests/target/psql app -c "select 1" >/dev/null 2>&1; }
+tests/target/psql app -c "create table memory_test (n integer primary key)" \
+  -c "insert into memory_test select generate_series(1, 1000)"
+before=$(run_state)
+kills=$(oom_kills)
+# It would need about 4 GB. The kernel stops it at the container's cap, and capped containers don't swap.
+[ "$(in_db cat /sys/fs/cgroup/memory.max)" -le $((1024 * 1024 * 1024)) ] || fail "db has no cap, so the query would use the runner's memory"
+if output=$(timeout 120 tests/target/psql app \
+  -c "select array_length(array_agg(repeat('x', 1000) || n), 1) from generate_series(1, 2000000) n" 2>&1); then
+  fail "The query fits in db's memory: $output"
+fi
+[ "$(oom_kills)" -gt "$kills" ] || fail "The kernel killed no process of Postgres. The query said: $output"
+sleep 3 # so that Postgres and systemd have noticed
+wait_for 60 "Postgres accepts logins again" recovered
+expect "Postgres recovered by itself, in the same main process, and systemd didn't restart it" "$before" "$(run_state)"
+expect "the confirmed rows are still there" "1000|500500" "$(tests/target/psql app -c "select count(*), sum(n) from memory_test")"
+tests/target/psql app -c "drop table memory_test"
+
+echo "--- A deliberate stop"
+# From here on there is 1 second between attempts and not 10. Their number is the real one.
+faster() {
+  in_instance "$1" sh -c "printf '[Service]\nRestartSec=1\n' >/etc/systemd/system/$(unit "$1").d/zz-test.conf
+    systemctl daemon-reload; systemctl reset-failed $(unit "$1")"
+}
+stays_down() { # stays_down <instance> <what> <its state>: some seconds later
+  expect "$1: $2" "$3 0" "$(show "$1" ActiveState) $(show "$1" MainPID)"
+}
+both faster
+in_db systemctl stop "$postgres"
+in_instance garage systemctl stop garage
+sleep 5
+stays_down db "it stays stopped after systemctl stop" inactive
+stays_down garage "it stays stopped after systemctl stop" inactive
+in_db systemctl start "$postgres"
+in_instance garage systemctl start garage
+version=${postgres#postgresql@}
+in_db runuser -u postgres -- pg_ctlcluster --skip-systemctl-redirect -m fast "${version%-main.service}" main stop
+sleep 5
+# Failed, because ExecStop finds nothing to stop.
+stays_down db "it stays stopped after pg_ctlcluster's own stop" failed
+in_db systemctl start "$postgres"
+
+echo "--- A service that can't start"
+conf_d=$(in_db sh -c 'echo /etc/postgresql/*/main/conf.d')
+in_db sh -c "echo 'work_mem = lots' >$conf_d/99-test.conf"
+in_instance garage cp --preserve /etc/garage.toml /root/garage.toml
+in_instance garage sh -c 'echo "broken = [" >>/etc/garage.toml'
+# Each attempt to start reads the config once, and says what is wrong.
+attempts() {
+  case $1 in
+    db) in_db sh -c 'cat /var/log/postgresql/*.log' | grep -c 'FATAL: .*99-test.conf" contains errors' ;;
+    garage) in_instance garage sh -c 'journalctl --sync; journalctl --quiet --output=cat --unit=garage' | grep -c '^Error: TOML decode error' ;;
+  esac || true
+}
+given_up() { [ "$(show "$1" ActiveState)" = failed ]; }
+in_db systemctl reset-failed "$postgres"
+in_instance garage systemctl reset-failed garage
+both kill_main
+for instance in db garage; do
+  wait_for 120 "$instance is given up" given_up "$instance"
+done
+sleep 5
+for instance in db garage; do
+  stays_down "$instance" "it is down as failed" failed
+  expect "$instance: it was tried a fixed number of times" 10 "$(attempts "$instance")"
+done
+in_db rm "$conf_d/99-test.conf"
+in_instance garage cp --preserve /root/garage.toml /etc/garage.toml
+in_instance garage rm /root/garage.toml
+
+echo "--- Applying the roles"
+# Garage runs, without the restart settings, as on a server from before them.
+# Postgres is still given up.
+in_db rm "/etc/systemd/system/$postgres.d/zz-test.conf"
+in_instance garage rm -r /etc/systemd/system/garage.service.d
+in_instance garage sh -c 'systemctl daemon-reload; systemctl reset-failed garage; systemctl start garage'
+expect "before: Garage has no useful limit" 5 "$(show garage StartLimitBurst)"
+before=$(show garage MainPID)
+tests/target/apply --skip pgbackrest garage,database
+expect "Garage has the new restart settings" "10 10s" "$(show garage StartLimitBurst) $(show garage RestartUSec)"
+expect "Garage was not restarted for them" "$before" "$(show garage MainPID)"
+expect "the role started Postgres again" active "$(show db ActiveState)"
+expect "Postgres accepts logins" 1 "$(tests/target/psql app -c "select 1")"
+rm -r "$work"

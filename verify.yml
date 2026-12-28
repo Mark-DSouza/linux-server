@@ -898,6 +898,24 @@
       changed_when: false
       failed_when: check_garage_service.stdout_lines != ['enabled', 'active']
 
+    # What systemd uses, not what is in the files.
+    - name: "garage: the service is restarted when it dies, {{ service_restart_attempts }} times at most"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} -- systemctl show garage.service
+        --property=Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst,OOMPolicy
+      vars:
+        wanted:
+          - Restart=on-failure
+          - RestartUSec={{ service_restart_delay }}
+          - RestartPreventExitStatus=0
+          - StartLimitIntervalUSec={{ service_restart_period }}
+          - StartLimitBurst={{ service_restart_attempts }}
+          - OOMPolicy=continue
+      register: check_garage_restarts
+      changed_when: false
+      failed_when: check_garage_restarts.stdout_lines | select | unique | sort != wanted | sort
+
     - name: "garage: the {{ garage_aws_profile }} AWS profile sees the declared buckets"
       delegate_to: localhost
       ansible.builtin.command: >-
@@ -1178,6 +1196,24 @@
       changed_when: false
       failed_when: check_db_settings_in_use.rc != 0 or check_db_settings_in_use.stdout != ''
       tags: [postgres_config]
+
+    # What systemd uses, not what is in the files.
+    - name: "database: Postgres is restarted when it dies, {{ service_restart_attempts }} times at most"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} -- systemctl show postgresql@*.service
+        --property=Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst,OOMPolicy
+      vars:
+        wanted:
+          - Restart=on-failure
+          - RestartUSec={{ service_restart_delay }}
+          - RestartPreventExitStatus=0
+          - StartLimitIntervalUSec={{ service_restart_period }}
+          - StartLimitBurst={{ service_restart_attempts }}
+          - OOMPolicy=continue
+      register: check_db_restarts
+      changed_when: false
+      failed_when: check_db_restarts.stdout_lines | select | unique | sort != wanted | sort
 
 - name: "Verify: pgbackrest"
   hosts: homeserver

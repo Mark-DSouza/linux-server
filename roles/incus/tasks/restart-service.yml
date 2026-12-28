@@ -1,0 +1,35 @@
+# Let systemd restart a service in a container when its main process dies, for the
+# roles that have one:
+#   import_role: {name: incus, tasks_from: restart-service.yml}
+# with restart_service, its unit. Runs in the container, just before the role starts
+# the service. The settings go in a drop-in and not in the service's own file: systemd
+# only has to read them, and the service isn't restarted for them.
+- name: Create the directory for {{ restart_service }}'s restart settings
+  ansible.builtin.file:
+    path: /etc/systemd/system/{{ restart_service }}.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Restart {{ restart_service }} when it dies
+  ansible.builtin.template:
+    src: service-restart.conf.j2
+    dest: /etc/systemd/system/{{ restart_service }}.d/restart.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+# Every time, in case an earlier run was cut off after the task above.
+- name: Load the restart settings
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# systemd counts every start, and refuses more after too many. So this lets the role
+# start a service that was given up, and restart it for new settings as often as it's
+# applied. It doesn't touch a running service.
+- name: Forget the earlier starts of {{ restart_service }}
+  ansible.builtin.command: systemctl reset-failed {{ restart_service }}
+  register: restart_service_reset
+  changed_when: false
+  failed_when: restart_service_reset.rc != 0 and 'not loaded' not in restart_service_reset.stderr

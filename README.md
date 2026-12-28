@@ -145,7 +145,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, a new backup succeeds, and a further run changes nothing. |
 
@@ -432,6 +432,20 @@ The role recreates/reinstalls everything in the container; the objects on `garag
 Incus applies a new memory cap for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
 
 If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
+
+### When Garage or Postgres dies
+
+systemd restarts them 10 seconds after their main process dies. After 10 starts within an hour the service stays down as failed, so that restarting it doesn't become the load. The settings are `service_restart_*` in `inventory/group_vars/all/vars.yml`. The roles write them to `restart.conf` in a directory next to the service, and applying them doesn't restart a running service.
+
+- **A service you stop stays stopped.**
+- **A query that uses more memory than `db` has** is killed by the kernel. Postgres then closes all connections and recovers by itself, usually within seconds. systemd leaves it running, so this doesn't count as a start.
+- **After it was given up:** find the cause with `incus exec garage -- journalctl -n 50 -u garage`, or for Postgres `incus exec db -- sh -c 'tail -n 50 /var/log/postgresql/*.log'`. Then apply the role, which starts the service again. To do it by hand:
+
+  ```bash
+  incus exec garage -- sh -c 'systemctl reset-failed garage; systemctl start garage'
+  incus exec db -- sh -c 'systemctl reset-failed postgresql@18-main; systemctl start postgresql@18-main'
+  ```
+- **Starts by hand count too.** After 10 within an hour systemd refuses the next one, until `systemctl reset-failed`. Applying the role starts the count again.
 
 ## PostgreSQL (RDS)
 

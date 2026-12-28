@@ -108,6 +108,13 @@
     mode: "0640"
   notify: apply postgresql settings
 
+- name: Restart PostgreSQL when it dies
+  vars:
+    restart_service: postgresql@{{ db_pg_version }}-main.service
+  ansible.builtin.import_role:
+    name: incus
+    tasks_from: restart-service.yml
+
 - name: Start PostgreSQL now and at boot
   ansible.builtin.systemd_service:
     name: postgresql@{{ db_pg_version }}-main
