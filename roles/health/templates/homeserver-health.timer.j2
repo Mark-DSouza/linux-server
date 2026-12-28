@@ -1,0 +1,13 @@
+# Managed by Ansible (health role).
+[Unit]
+Description=Check regularly whether the server is healthy
+
+[Timer]
+# The containers need a while to start. The login message has this time too.
+OnBootSec=3min
+# Counted from the end of the last check, so a slow one doesn't lead to more of them.
+OnUnitInactiveSec={{ health_interval }}
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

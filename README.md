@@ -23,7 +23,7 @@ tests/                          checks for WSL, and tests that only run in CI (s
 .github/workflows/ci.yml        runs them all on every push
 callback_plugins/               adds a summary to a dry run
 docs/adr/                       why some things are the way they are
-site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
+site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest → health)
 verify.yml                      acceptance checks, run from WSL against the live server
 roles/<name>/                   one role per layer
 ```
@@ -128,7 +128,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which watchdog driver is used, which Postgres settings aren't in use yet, what the health line says, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -145,7 +145,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. The [health line](#health-line) reports real failures, until they are solved or acknowledged. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
 
@@ -165,7 +165,7 @@ These tests refuse to run in WSL. To try a fix, push it to a branch.
 ### What CI doesn't prove
 
 - **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset.
-- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server.
+- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server, or that the health line reports it.
 - **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
 So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
@@ -224,7 +224,7 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Hangs and panics | the server restarts by itself, see [Watchdog and kernel panics](#watchdog-and-kernel-panics). | `watchdog` |
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
-| Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
+| Tools | `btop` is installed. The message at login is the [health line](#health-line). | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
 
 Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
@@ -270,6 +270,38 @@ The real tests restart the server without a clean shutdown. Do them only when yo
 - **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes. If it hasn't after 5, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
 
 Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
+
+## Health line
+
+Every login ends with one line that says that all is OK, or with what is wrong (the `health` role, `--tags health`):
+
+```
+Health: all OK (checked 28 Dec 18:27 UTC)
+
+*** Health: 2 problems (checked 28 Dec 18:32 UTC) ***
+  - host: tailscaled.service has failed, since 28 Dec 18:30 UTC
+  - db: it reached its memory cap, and the kernel killed postgres, on 28 Dec 18:29 UTC
+  What is over stays here until you acknowledge it: sudo homeserver-health ack
+```
+
+| It reports | Until |
+|---|---|
+| A failed service on the host, in `db` or in `garage`, also while systemd keeps trying to start it | it works again, or `systemctl reset-failed <service>` |
+| `db` or `garage` isn't running | it runs |
+| A failed backup, or none for 26 hours | there is a newer one, also one made by hand |
+| A filesystem that is at least `health_disk_percent` (85%) full | it has space again |
+| Something that couldn't be checked, for example because Incus doesn't answer | it can be checked |
+| Processes that the kernel killed for lack of memory, on the host or in any container, and which cap was reached | you acknowledge it |
+| A restart that nobody asked for: after a panic, by the watchdog, or after a loss of power | you acknowledge it |
+
+**Acknowledge** what is over with `sudo homeserver-health ack`. It prints what it takes off the list. Problems that are still there stay.
+
+- **It never slows down a login.** `homeserver-health.timer` runs the check 3 minutes after a boot, and then again 5 minutes after the last one ended. The login only prints the last result, from memory. If that is older than 15 minutes, or there is none yet, the login says so: `*** Health: unknown. …`.
+- **To check now:** `sudo homeserver-health check`. `homeserver-health` prints the last result again, and `--json` after either gives it to programs.
+- **Not every cause can be told apart.** Only a panic leaves a record, and the watchdog only with `sp5100_tco`. With `softdog`, a restart by the watchdog looks the same as a loss of power. A reboot or shutdown that you asked for isn't reported, unless it hung.
+- **It isn't an alert.** It only shows when you log in, and it can't tell that a service works, only that systemd hasn't given up on it. `ansible-playbook verify.yml` tests that.
+
+The settings are in `roles/health/defaults/main.yml`. What the check remembers is in `/var/lib/homeserver-health`, and the last result in `/run/homeserver-health`.
 
 ## Incus (EC2)
 

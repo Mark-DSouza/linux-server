@@ -1,0 +1,13 @@
+# Managed by Ansible (health role). Started by homeserver-health.timer.
+[Unit]
+Description=Check whether the server is healthy, for the health line at login
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homeserver-health check
+# For the incus command.
+Environment=HOME=/root
+# It may wait for a check that was started by hand, and then takes 2 minutes at most.
+TimeoutStartSec=5min
+# What it reads comes from containers too, and mustn't fill up the server's memory.
+MemoryMax=256M

@@ -32,7 +32,7 @@
   tags: [network]
   when: laptop_hardware | bool
 
-- name: Login message and tools
+- name: Tools
   ansible.builtin.import_tasks: login.yml
   tags: [login]
 

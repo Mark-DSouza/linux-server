@@ -105,11 +105,11 @@ older_settings() {
 }
 
 older_settings
-# A task after the SSH and lid settings fails: a template with an unknown setting.
-if playbook failing-task site.yml --tags base -e 'base_disk_warn_percent={{ no_such_setting }}'; then
+# A task after the SSH and lid settings fails: one with an unknown setting.
+if playbook failing-task site.yml --tags base -e 'base_panic_delay={{ no_such_setting }}'; then
   fail "the run succeeded although a task failed"
 fi
-expect "the task failed" failed "$(outcome failing-task "Warn at login when a disk is nearly full")"
+expect "the task failed" failed "$(outcome failing-task "Restart after a kernel panic")"
 expect "logind uses the new setting" 's "ignore"' "$(lid)"
 if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
   fail "sshd isn't on the new setting: root gets '$output'"
