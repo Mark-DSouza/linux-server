@@ -1,0 +1,13 @@
+# Managed by Ansible (base role). Started by homeserver-watchdog.timer.
+[Unit]
+Description=Watchdog that restarts the server when it hangs
+# Nothing stops this at a shutdown: systemd feeds the watchdog to the end of it, so
+# a slow shutdown is no problem and one that hangs still ends in a restart.
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/homeserver-watchdog start {{ watchdog_driver }} {{ watchdog_timeout }}
+ExecStop=/usr/local/sbin/homeserver-watchdog stop
+TimeoutStartSec=60

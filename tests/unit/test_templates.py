@@ -100,6 +100,25 @@ def test_wifi_power_saving_is_turned_off_when_the_interface_appears(rendered):
     assert unit["Install"]["WantedBy"] == device
 
 
+@template("base/homeserver-watchdog.service.j2")
+def test_watchdog_uses_the_chosen_driver_and_stays_on_during_a_shutdown(rendered):
+    unit = ini(rendered)
+    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-watchdog start sp5100_tco 180"
+    assert unit["Service"]["ExecStop"] == "/usr/local/sbin/homeserver-watchdog stop"
+    # Else it would be stopped at the start of a shutdown, and one that hangs would never end.
+    assert unit["Unit"]["DefaultDependencies"] == "no"
+    assert "Conflicts" not in unit["Unit"]
+    # Loading a driver may hang, and a oneshot service has no time limit of its own.
+    assert unit["Service"]["TimeoutStartSec"] == "60"
+
+
+@template("base/homeserver-watchdog.timer.j2")
+def test_watchdog_leaves_time_to_log_in_after_a_boot(rendered):
+    unit = ini(rendered)
+    assert unit["Timer"]["OnBootSec"] == "5min"
+    assert unit["Install"]["WantedBy"] == "timers.target"
+
+
 @template("base/motd-disk-usage.sh.j2")
 def test_login_message_warns_about_full_disks(rendered, fake):
     path = fake("df", """cat <<'END'

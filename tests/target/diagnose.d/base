@@ -16,6 +16,10 @@ ufw show added
 iptables -S
 sshd -T | grep -E '^(permitrootlogin|passwordauthentication|pubkeyauthentication) '
 ss -tlnp
+systemctl status --no-pager --lines=20 homeserver-watchdog.timer homeserver-watchdog.service
+grep -s '' /sys/class/watchdog/watchdog*/{state,identity,timeout}
+systemctl show | grep Watchdog
+sysctl kernel.panic
 swapon --show
 free -m
 df -h /

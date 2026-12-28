@@ -1,0 +1,41 @@
+# A server that hangs or panics restarts by itself. The watchdog is a timer, in the
+# laptop's chipset or in the kernel, that restarts the server unless systemd keeps
+# feeding it. README, "Watchdog and kernel panics", has what it can't do and how to
+# turn it off.
+- name: Install the watchdog script
+  ansible.builtin.copy:
+    src: homeserver-watchdog.sh
+    dest: /usr/local/sbin/homeserver-watchdog
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the watchdog
+
+- name: Install the watchdog units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [homeserver-watchdog.service, homeserver-watchdog.timer]
+  notify: Restart the watchdog
+
+- name: Start the watchdog a while after every boot
+  ansible.builtin.systemd_service:
+    name: homeserver-watchdog.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# Set here and not on the kernel's command line, so it doesn't count at the very start
+# of a boot: a kernel that can't start would panic again at every restart, and it is
+# better to find the message on the screen.
+- name: Restart after a kernel panic
+  ansible.posix.sysctl:
+    name: kernel.panic
+    value: "{{ base_panic_delay }}"
+    sysctl_file: /etc/sysctl.d/60-homeserver-panic.conf
+    sysctl_set: true
+    state: present
+    reload: true
