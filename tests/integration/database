@@ -22,7 +22,7 @@ cluster_config() {
 }
 
 tests/target/packaged-incus-client
-tests/target/apply --twice --skip pgbackrest base,incus,database
+tests/target/apply --twice --skip pgbackrest,purge base,incus,database
 tests/target/verify --skip pgbackrest database
 
 tests/target/psql app -c "create table rebuild_test (n integer primary key)" \

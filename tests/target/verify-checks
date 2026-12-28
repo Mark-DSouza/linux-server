@@ -45,6 +45,15 @@ check_ethernet_optional_dhcp  skipped: the netplan steps are skipped, a runner h
 check_btop
 check_battery_conservation  skipped: a runner has no battery
 
+# --- purge
+check_purged_packages_gone
+check_kept_packages_protected
+check_journal_on_disk
+check_boot_menu_without_crash_memory
+check_no_crash_memory  skipped: a runner never reserved any, so this would show nothing
+check_graphics_driver  skipped: a runner has no AMD graphics
+check_firmware_updates  skipped: a runner has no firmware that fwupd can update
+
 # --- incus
 check_incus_pool_btrfs_loop
 check_incus_bridge
@@ -53,8 +62,11 @@ check_incus_api_from_lan
 check_ufw_incus_lan_only
 check_incus_remote_trusted
 check_incus_remote_address
+check_incus_container_total
+check_incus_refuses_too_large
 check_incus_launch
 check_incus_exec
+check_incus_default_cap
 check_incus_dhcp
 check_incus_listener
 check_incus_reach_from_wsl
@@ -65,6 +77,7 @@ check_incus_delete
 check_garage_container
 check_garage_data_on_volume
 check_garage_service
+check_garage_restarts
 check_garage_buckets
 check_garage_s3_round_trip
 check_garage_pgbackrest_key
@@ -82,6 +95,7 @@ check_db_roles_log_in
 check_db_wrong_password_refused
 check_db_hba_scram_from_allowed_networks
 check_db_settings_in_use
+check_db_restarts
 
 # --- pgbackrest
 check_pgbackrest_archiving_healthy

@@ -301,10 +301,16 @@ def test_a_role_restarts_its_container_only_when_needed(would_run, instance):
 
 
 @pytest.mark.parametrize("instance", ROLES)
-def test_a_role_restarts_its_container_for_a_new_memory_limit(would_run, instance):
-    changes = would_run(instance, **{"limits.memory": "100MiB"})
+def test_a_role_sets_a_new_memory_cap_without_a_restart(would_run, instance):
+    [change] = would_run(instance, **{"limits.memory": "100MiB"})
+    assert "limits.memory" in change
+
+
+@pytest.mark.parametrize("instance", ROLES)
+def test_a_role_restarts_its_container_for_a_setting_that_incus_doesnt_apply_live(would_run, instance):
+    changes = would_run(instance, **{"security.nesting": "false"})
     assert len(changes) == 2
-    assert "limits.memory" in changes[0]
+    assert "security.nesting" in changes[0]
     assert changes[1] == f"Restart {instance} for its new settings"
 
 

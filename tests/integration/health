@@ -72,12 +72,14 @@ if in_db runuser -u postgres -- psql -XAtqc \
 fi
 killed="^  - db: it reached its memory cap, and the kernel killed "
 shows "a killed process" "$killed"
-# Without a trace of its own: whatever Postgres and systemd made of it is repaired.
-cluster=postgresql@$(in_db ls /etc/postgresql)-main
-in_db systemctl reset-failed "$cluster"
-in_db systemctl restart "$cluster"
-shows "it stays until it is acknowledged" "$killed"
-expect "it is the only one, and it is over" "0 1" "$(health --json | jq --raw-output '"\(.ongoing) \(.over)"')"
+# Postgres closes all connections, and then takes new ones.
+for try in {1..30}; do
+  ! in_db runuser -u postgres -- psql -XAtqc "select 1" >/dev/null 2>&1 || break
+  [ "$try" -lt 30 ] || fail "Postgres didn't recover"
+  sleep 1
+done
+shows "it stays when Postgres has recovered" "$killed"
+expect "nothing else tells of it" "0 1" "$(health --json | jq --raw-output '"\(.ongoing) \(.over)"')"
 health ack
 message=$(login)
 [[ $message == *"Health: all OK"* ]] || fail "Acknowledging it doesn't change the message at once: $message"
