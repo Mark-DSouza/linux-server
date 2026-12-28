@@ -13,7 +13,7 @@ set -euo pipefail
 incus() { ~/.local/bin/incus "$@"; }
 booted() { incus query "homeserver:/1.0/instances/$1" | jq --raw-output .last_used_at; }
 setting() { incus config get "homeserver:$1" "$2"; }
-run() { playbook "$1" site.yml --skip-tags pgbackrest "${@:2}"; }
+run() { playbook "$1" site.yml --skip-tags pgbackrest,purge "${@:2}"; }
 # with_setting <value>: a file with the settings of both containers, and one more.
 # That one does nothing, and the roles don't know it as one that is applied live.
 with_setting() {

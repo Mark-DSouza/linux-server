@@ -46,6 +46,15 @@ check_disk_usage_warning
 check_btop
 check_battery_conservation  skipped: a runner has no battery
 
+# --- purge
+check_purged_packages_gone
+check_kept_packages_protected
+check_journal_on_disk
+check_boot_menu_without_crash_memory
+check_no_crash_memory  skipped: a runner never reserved any, so this would show nothing
+check_graphics_driver  skipped: a runner has no AMD graphics
+check_firmware_updates  skipped: a runner has no firmware that fwupd can update
+
 # --- host reserve
 check_host_memory_protected
 check_host_session_protected
@@ -75,6 +84,7 @@ check_incus_delete
 check_garage_container
 check_garage_data_on_volume
 check_garage_service
+check_garage_restarts
 check_garage_buckets
 check_garage_s3_round_trip
 check_garage_pgbackrest_key
@@ -92,6 +102,7 @@ check_db_roles_log_in
 check_db_wrong_password_refused
 check_db_hba_scram_from_allowed_networks
 check_db_settings_in_use
+check_db_restarts
 
 # --- pgbackrest
 check_pgbackrest_archiving_healthy

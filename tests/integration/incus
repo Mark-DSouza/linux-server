@@ -6,7 +6,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
-tests/target/apply --twice base,incus
+tests/target/apply --twice --skip purge base,incus
 tests/target/verify incus
 
 # The Incus client on another machine on the home network, so through the firewall.
