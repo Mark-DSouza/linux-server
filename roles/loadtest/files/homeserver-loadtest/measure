@@ -1,0 +1,90 @@
+#!/usr/bin/python3 -B
+"""measure [--once]   (managed by Ansible, roles/loadtest)
+
+Print what the server is doing, one JSON object per line, every 2 seconds. The shares
+(0 to 1) are of the time since the line before:
+
+cpu_temp_c        temperature of the CPU, or null without a sensor
+cpu_busy          share of the CPU time, all cores together, spent on work. Waiting for the disk isn't work.
+disk_busy         share of the time in which the disk had something to do. The disk is the one / is on.
+memory_waiting    share of the time in which some program waited for memory
+disk_written      bytes written to it since the server started
+disk_free         bytes free on /
+memory_available  bytes that programs can still get without swapping
+ssh_login_s       how long the last SSH login from WSL took, or null before the first one
+ssh_login_at      when that was
+ssh_silent_s      how long ago that was, or how long the test has waited for the first one
+"""
+
+import json
+import os
+import sys
+import time
+
+from state import LOGIN, ROOT
+
+EVERY = 2
+
+
+def disk():
+    """The directory with the statistics of the disk that / is on."""
+    mounts = [line.split() for line in (ROOT / "proc/self/mountinfo").read_text().splitlines()]
+    return ROOT / "sys/dev/block" / next(fields[2] for fields in reversed(mounts) if fields[4] == "/")
+
+
+def cpu_temperature():
+    for name in sorted((ROOT / "sys/class/hwmon").glob("*/name")):
+        # AMD and Intel.
+        if name.read_text().strip() in ("k10temp", "coretemp"):
+            for sensor in sorted(name.parent.glob("temp*_input")):
+                return int(sensor.read_text()) / 1000
+    return None
+
+
+def counters():
+    """What the kernel has counted so far."""
+    cpu = [int(n) for n in (ROOT / "proc/stat").read_text().splitlines()[0].split()[1:9]]
+    blocks = [int(n) for n in (disk() / "stat").read_text().split()]
+    pressure = ROOT / "proc/pressure/memory"
+    waiting = int(pressure.read_text().splitlines()[0].rpartition("total=")[2]) if pressure.exists() else 0
+    return {
+        "time": time.monotonic(), "cpu": sum(cpu), "cpu_idle": cpu[3] + cpu[4],
+        "disk_ms": blocks[9], "disk_written": blocks[6] * 512, "waiting_us": waiting,
+    }
+
+
+def share(part, whole):
+    return round(min(1, max(0, part / whole)), 3) if whole > 0 else 0
+
+
+def measurement(before, after):
+    memory = dict(line.split(":") for line in (ROOT / "proc/meminfo").read_text().splitlines())
+    space = os.statvfs(ROOT)
+    seconds = after["time"] - before["time"]
+    ticks = after["cpu"] - before["cpu"]
+    login = LOGIN.stat().st_mtime if LOGIN.exists() else None
+    took = LOGIN.read_text().strip() if login else ""
+    return {
+        "at": round(time.time(), 1),
+        "cpu_temp_c": cpu_temperature(),
+        "cpu_busy": share(ticks - (after["cpu_idle"] - before["cpu_idle"]), ticks),
+        "disk_busy": share(after["disk_ms"] - before["disk_ms"], seconds * 1000),
+        "memory_waiting": share(after["waiting_us"] - before["waiting_us"], seconds * 1_000_000),
+        "disk_written": after["disk_written"],
+        "disk_free": space.f_bavail * space.f_frsize,
+        "memory_available": int(memory["MemAvailable"].split()[0]) * 1024,
+        "ssh_login_s": float(took) if took else None,
+        "ssh_login_at": login,
+        "ssh_silent_s": round(max(0, time.time() - login), 1) if login else 0,
+    }
+
+
+before = counters()
+time.sleep(0.2)
+while True:
+    after = counters()
+    print(json.dumps(measurement(before, after)), flush=True)
+    if "--once" in sys.argv:
+        break
+    before = after
+    time.sleep(EVERY)

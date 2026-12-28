@@ -25,6 +25,7 @@ callback_plugins/               adds a summary to a dry run
 docs/adr/                       why some things are the way they are
 site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
 verify.yml                      acceptance checks, run from WSL against the live server
+loadtest.yml                    load tests, only when you ask for them (see Load tests)
 roles/<name>/                   one role per layer
 ```
 
@@ -127,8 +128,8 @@ tests/check static/shell       # one check
 
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
-- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of the playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -145,7 +146,7 @@ A push takes about 20 minutes and uses about 70 of the account's 2,000 free minu
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. A load test of a few seconds works, and cleans up after a normal, a stopped, a killed and a cut-off run. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
 
@@ -181,6 +182,45 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 - **A template or file with a secret:** `diff: false`, or `no_log: true` on the task.
 - **A local check:** an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **A pinned tool:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file), others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
+
+## Load tests
+
+`loadtest.yml` puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. It's never part of `site.yml`, and the server gets slow while it runs.
+
+```bash
+ansible-playbook loadtest.yml                  # run the tests: about 20 minutes
+ansible-playbook loadtest.yml --tags stop      # stop a running test, from another terminal
+ansible-playbook loadtest.yml --tags results   # fetch the results of a test that lost its connection
+```
+
+The results go to `docs/load-tests/` in this repo, as `<date>-<time>-<tests>.md` for reading and `.json` with everything that was measured. Commit the ones you want to keep.
+
+- **`db`:** mixed reads and writes (three to one) with `pgbench`, on a scratch database of about 600 MB in the real `db`. Each step has more clients, takes a minute, and gives the throughput and the response times. The test ends after two steps in a row that did less than 10% more work than the best before them. The results name the resource that ran out there: CPU, disk or memory.
+
+The load comes from a temporary container on the server, so the Wi-Fi doesn't count. Choose the tests with `-e loadtest_tests=db`. The other settings are in `roles/loadtest/defaults/main.yml`, for example `-e loadtest_step_seconds=120`.
+
+### When a test stops by itself
+
+| Condition | Setting |
+|---|---|
+| The CPU reaches 85 °C | `loadtest_temperature_limit_c` |
+| All load tests so far have written 100 GB together | `loadtest_written_limit_gb` |
+| Less than 20 GiB of disk space is free | `loadtest_disk_free_limit_gib` |
+| Two SSH logins in a row take 5 seconds or more, or there is none for 2 minutes | `loadtest_ssh_login_limit_s`, `loadtest_ssh_silent_limit_s` |
+| Less than 256 MiB of memory is available | `loadtest_memory_limit_mib` |
+| It takes more than an hour | `loadtest_max_minutes` |
+
+- An attack session can switch off the conditions for SSH and memory (`-e loadtest_ignore=ssh,memory`), but no others.
+- WSL logs in every few seconds during a test. That's how the logins are timed, and it's also a sign of life: if you press Ctrl-C, or WSL or the network goes away, the test stops within about 2 minutes.
+- What the tests have written in total is counted in `/var/lib/homeserver-loadtest/written` on the server. It includes what everything else writes during a test. To allow more, raise the limit with `-e`.
+- **Near the nightly backup** a test doesn't start: from an hour before it until an hour after its start, or while a backup runs. `-e loadtest_during_backup=true` starts it anyway.
+
+### What a test leaves behind
+
+The scratch database, its login and the load container (all named `loadtest…`) are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases and containers aren't touched. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
+
+- **WAL archive:** what a test writes to `db` also goes to the WAL archive in Garage, and stays there until the backups it belongs to expire, up to about two weeks. Until then it takes disk space, and a point-in-time restore over that period replays it.
+- The program itself stays in `/usr/local/lib/homeserver-loadtest`, so that a stop always works. Its log: `journalctl -u homeserver-loadtest`.
 
 ## Access
 

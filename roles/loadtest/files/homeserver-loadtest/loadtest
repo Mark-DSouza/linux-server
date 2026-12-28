@@ -1,0 +1,192 @@
+#!/usr/bin/python3 -B
+"""loadtest start | stop | run | clean-up   (managed by Ansible, roles/loadtest)
+
+Runs a load test on the server, as root, in a systemd unit of its own, so that the test
+and its clean-up don't depend on the connection to WSL.
+
+start     reads the settings (JSON) from stdin, refuses if this is a bad moment, and starts the unit.
+run       the unit's main process: runs the tests, one after another.
+clean-up  what systemd runs after `run`, however it ended: removes what the test created and
+          writes the results file.
+stop      stops a running test and waits for its clean-up. It also removes what an earlier test
+          left behind, for example because the server restarted. `start` does that too.
+"""
+
+import importlib
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import created
+import report
+import state
+from run import Run, Stopped
+from stop_conditions import CAN_BE_IGNORED, GB
+
+UNIT = "homeserver-loadtest"
+# By hand, or because the server shuts down.
+TOLD_TO_STOP = "it was told to stop"
+HERE = Path(__file__).resolve().parent
+
+
+def output(*command):
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def unit_is_active():
+    asked = subprocess.run(["systemctl", "is-active", UNIT], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    return asked.stdout.strip() not in ("inactive", "failed", "unknown")
+
+
+def minutes(clock):
+    hours, _, rest = clock.partition(":")
+    return int(hours) * 60 + int(rest[:2])
+
+
+def refuse_near_the_backup(settings):
+    """The nightly backup and a load test would spoil each other."""
+    backup = settings["backup"]
+    db = ["incus", "exec", backup["container"], "--"]
+    if output(*db, "systemctl", "show", "--property=ActiveState", "--value", backup["service"]) not in ("inactive", "failed"):
+        sys.exit("A backup is running. Try again when it has finished, or add -e loadtest_during_backup=true.")
+    # In the container's own time zone, as its timer has it.
+    now = minutes(output(*db, "date", "+%H:%M"))
+    until_backup = (minutes(backup["time"]) - now) % (24 * 60)
+    since_backup = (now - minutes(backup["time"])) % (24 * 60)
+    if until_backup <= settings["max_minutes"] or since_backup < backup["minutes"]:
+        sys.exit(f"Too close to the nightly backup at {backup['time']}: a test can take {settings['max_minutes']} minutes, and the "
+                 f"backup gets {backup['minutes']}. Try again later, or add -e loadtest_during_backup=true.")
+
+
+def start():
+    settings = json.load(sys.stdin)
+    if unit_is_active():
+        sys.exit("A load test is already running. Stop it with: ansible-playbook loadtest.yml --tags stop")
+    for test in settings["tests"]:
+        if not re.fullmatch(r"[a-z_]+", test) or not (HERE / "tests" / f"{test}.py").exists():
+            sys.exit(f"There is no load test '{test}'. There are: {', '.join(sorted(p.stem for p in (HERE / 'tests').glob('*.py')))}")
+    if not settings["tests"]:
+        sys.exit("No load test was chosen")
+    if refused := set(settings["ignore"]) - CAN_BE_IGNORED:
+        sys.exit(f"These stop conditions can't be switched off: {', '.join(sorted(refused))}")
+    if not clean_up():
+        sys.exit("What an earlier test left behind could not be removed. See above.")
+    if state.written() >= settings["limits"]["written_gb"] * GB:
+        sys.exit(f"The load tests have written {state.written() / GB:.0f} GB in total, and the limit is {settings['limits']['written_gb']}. "
+                 "Raise it with -e loadtest_written_limit_gb=<GB> if the disk may take more.")
+    if not settings["during_backup"]:
+        refuse_near_the_backup(settings)
+    measured = subprocess.run([HERE / "measure", "--once"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if measured.returncode:
+        sys.exit(f"The server can't be measured, so a test could not stop in time:\n{measured.stderr}")
+    if settings["require_temperature"] and json.loads(measured.stdout)["cpu_temp_c"] is None:
+        sys.exit("The CPU's temperature can't be read, so a test could not stop when it gets too hot")
+
+    now = datetime.now(UTC)
+    settings["id"] = f"{now:%Y%m%dt%H%M%S}-{secrets.token_hex(2)}"
+    state.save(settings, {
+        "id": settings["id"], "tests": settings["tests"], "version": settings["version"],
+        "started": now.isoformat(timespec="seconds"), "outcome": "running", "why": "", "settings": settings, "results": {},
+    })
+    # From here on, WSL has to log in now and then: see stop_conditions.py.
+    state.LOGIN.parent.mkdir(parents=True, exist_ok=True)
+    state.LOGIN.write_text("")
+    properties = {
+        "Type": "exec",
+        # A stop asks only `run` to end. It ends the commands that it started.
+        "KillMode": "mixed",
+        # When the server shuts down, Incus stays until the clean-up is done.
+        "After": "incus.service",
+        # For the clean-up, which waits for Incus and Postgres if it has to.
+        "TimeoutStopSec": "15min",
+        # Only in case `run` hangs: it keeps to max_minutes itself.
+        "RuntimeMaxSec": f"{settings['max_minutes'] + 5}min",
+        "OOMScoreAdjust": "-900",
+        "ExecStopPost": f"{HERE}/loadtest clean-up",
+    }
+    subprocess.run(
+        ["systemd-run", "--quiet", "--collect", f"--unit={UNIT}", "--description=Load test of homeserver", "--setenv=HOME=/root",
+         *(f"--property={name}={value}" for name, value in properties.items()), str(HERE / "loadtest"), "run"],
+        stdin=subprocess.DEVNULL, check=True)
+    print(f"The load test {settings['id']} has started: {', '.join(settings['tests'])}")
+
+
+def run():
+    settings, results = state.load()
+    this = Run(settings, results)
+    signal.signal(signal.SIGTERM, lambda *_: this.guard.stop(TOLD_TO_STOP))
+    outcome, why = "finished", ""
+    try:
+        this.guard.start()
+        for test in settings["tests"]:
+            importlib.import_module(f"tests.{test}").run(this)
+    except Stopped as stopped:
+        outcome, why = "stopped", str(stopped)
+    except Exception as error:  # noqa: BLE001 - whatever it is, it belongs in the results
+        outcome, why = "failed", f"{type(error).__name__}: {error}"
+    this.guard.end()
+    results |= {"outcome": outcome, "why": why, "ended": state.now()}
+    this.save()
+    print(f"The load test {outcome}{': ' if why else ''}{why}")
+    return outcome != "failed"
+
+
+def how_it_ended(result):
+    """For a test that didn't say so itself. `result` is what systemd made of it, or None if it doesn't know."""
+    if result is None:
+        return {"outcome": "failed", "why": "it was cut off, for example because the server restarted"}
+    # Told to stop before it was listening.
+    if result == "success":
+        return {"outcome": "stopped", "why": TOLD_TO_STOP}
+    return {"outcome": "failed", "why": f"it ended without saying why (systemd: {result})"}
+
+
+def after_run():
+    if "SERVICE_RESULT" not in os.environ:
+        sys.exit("Only systemd runs this, after a test. To clean up by hand: loadtest stop")
+    return clean_up()
+
+
+def clean_up():
+    """Remove what a test created, and finish its results file. Whether nothing is left."""
+    with state.lock():
+        left = created.remove_all()
+        for what, why in left.items():
+            print(f"NOT removed: {what}: {why}")
+        found = state.load()
+        if found:
+            _, results = found
+            if results["outcome"] == "running":
+                results |= {"ended": state.now()} | how_it_ended(os.environ.get("SERVICE_RESULT"))
+            results |= {"left_behind": left, "written_in_total": state.written()}
+            print(f"Results: {report.write(results, state.RESULTS)}")
+            state.forget()
+        return not left
+
+
+def stop():
+    running = unit_is_active()
+    if running:
+        # Returns after the clean-up. If it has just ended by itself, there is nothing to stop.
+        subprocess.run(["systemctl", "stop", UNIT], stdin=subprocess.DEVNULL, check=False)
+        if unit_is_active():
+            sys.exit("The load test did not stop. See: systemctl status homeserver-loadtest")
+    clean = clean_up()
+    if clean:
+        print(f"{'The load test was stopped' if running else 'No load test was running'}. Nothing that the load tests created is left.")
+    return clean
+
+
+COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop}
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+        sys.exit(__doc__)
+    # `start` says by exiting that it refuses.
+    sys.exit(0 if COMMANDS[sys.argv[1]]() in (True, None) else 1)

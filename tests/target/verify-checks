@@ -88,3 +88,6 @@ check_pgbackrest_retention
 check_pgbackrest_backup_in_garage
 check_pgbackrest_point_in_time_restore
 check_pgbackrest_scratch_cleaned_up
+
+# --- loadtest
+check_loadtest_nothing_left

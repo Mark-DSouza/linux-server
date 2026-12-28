@@ -4,7 +4,7 @@
 # backs up and restores to a point in time. Backups carry on after the db container
 # is rebuilt, and after both containers restart for new settings (container-restart).
 # Settings that Postgres rejects never cause a restart, verify notices settings that
-# aren't in use, and the next run applies them.
+# aren't in use, and the next run applies them. Last, short load tests (loadtest).
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -101,3 +101,7 @@ tests/target/apply pgbackrest
 expect "the next run applies it" "900 30" "$(in_use)"
 expect "without a restart" "$before" "$(started)"
 verify_settings "verify accepts it then" pass
+
+# --- Load tests
+
+tests/integration/loadtest
