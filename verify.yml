@@ -710,6 +710,33 @@
         (check_incus_remote_address.stdout | from_json)[incus_remote].Addr | default('')
           != 'https://' ~ ansible_host ~ ':8443'
 
+    # The kernel's own share of the RAM differs a little between versions, so after
+    # a restart the total can be a few MiB off until the role is applied again.
+    - name: "incus: the container total is the RAM minus the host reserve of {{ host_reserve_memory }}"
+      vars:
+        found: "{{ check_incus_container_total.stdout_lines }}"
+        reserve: "{{ host_reserve_memory | replace('iB', 'B') | human_to_bytes }}"
+        total: "{{ found[1] | default('0', true) | replace('iB', 'B') | human_to_bytes }}"
+      ansible.builtin.shell: >-
+        awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo;
+        incus project get default limits.memory
+      register: check_incus_container_total
+      changed_when: false
+      failed_when: >-
+        check_incus_container_total.rc != 0 or
+        (found[0] | int - (reserve | int + total | int) / 1048576) | abs > 16
+
+    # If it isn't refused, it's created, but not started, and deleted again.
+    - name: "incus: a container that doesn't fit in the container total is refused"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        if {{ incus }} init {{ verify_image }} {{ incus_remote }}:verify-too-large --config limits.memory=1TiB 2>&1;
+        then {{ incus }} delete --force {{ incus_remote }}:verify-too-large; fi
+      register: check_incus_refuses_too_large
+      changed_when: false
+      failed_when: "'Reached maximum aggregate value' not in check_incus_refuses_too_large.stdout"
+      timeout: 900
+
     - name: "incus: launch, use and delete a container from WSL"
       delegate_to: localhost
       block:
@@ -731,6 +758,16 @@
           register: check_incus_exec
           changed_when: false
           failed_when: check_incus_exec.rc != 0 or 'ID=ubuntu' not in check_incus_exec.stdout_lines
+
+        - name: "incus: the container got the default memory cap of {{ incus_default_memory }}"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} -- cat /sys/fs/cgroup/memory.max
+          when: check_incus_launch is succeeded
+          register: check_incus_default_cap
+          changed_when: false
+          failed_when: >-
+            check_incus_default_cap.rc != 0 or
+            check_incus_default_cap.stdout != incus_default_memory | replace('iB', 'B') | human_to_bytes | string
 
         - name: "incus: the container gets an address on the bridge subnet (DHCP)"
           ansible.builtin.command: >-
@@ -810,13 +847,13 @@
       changed_when: false
       failed_when: false
 
-    - name: "garage: container runs with a memory limit, autostart and the fixed address {{ garage_ipv4 }}"
+    - name: "garage: container runs with its memory cap, autostart and the fixed address {{ garage_ipv4 }}"
       ansible.builtin.assert:
         that:
           - garage_instance_info.rc == 0
           - instance.type == 'container'
           - instance.status == 'Running'
-          - instance.config['limits.memory'] | default('') | length > 0
+          - instance.config['limits.memory'] | default('') == garage_memory
           - instance.config['boot.autostart'] | default('') == 'true'
           - instance.expanded_devices.eth0['ipv4.address'] | default('') == garage_ipv4
           - >-

@@ -63,8 +63,11 @@ check_incus_api_from_lan
 check_ufw_incus_lan_only
 check_incus_remote_trusted
 check_incus_remote_address
+check_incus_container_total
+check_incus_refuses_too_large
 check_incus_launch
 check_incus_exec
+check_incus_default_cap
 check_incus_dhcp
 check_incus_listener
 check_incus_reach_from_wsl
