@@ -24,8 +24,8 @@ state() {
   systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
     ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
   systemctl list-units --all --plain --no-legend 'homeserver-*'
-  incus project show homeserver:default
-  incus profile show homeserver:default
+  incus project get homeserver:default limits.memory
+  incus profile get homeserver:default limits.memory
   for instance in garage db; do
     incus config show "homeserver:$instance"
     in_instance "$instance" find /etc /usr/local "${files[@]}" | sort

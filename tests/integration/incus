@@ -15,6 +15,8 @@ echo "ok: the Incus client manages the server from the home network"
 
 # --- Memory caps and the container total
 
+# From the runner itself: the client on the test LAN can't reach the images.
+incus() { ~/.local/bin/incus "$@"; }
 image=images:ubuntu/24.04 # verify has just used it
 ram=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
 total=$((ram - 1024))MiB
@@ -40,7 +42,14 @@ expect "a container that doesn't fit is refused, and Incus says why" "hog large"
 services() { systemctl show --property=Id,MainPID,NRestarts ssh incus systemd-journald systemd-networkd systemd-resolved; }
 kills() { in_instance "$1" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events; }
 take_400_mib() { in_instance "$1" python3 -c 'taken = b"x" * (400 << 20)'; }
-for instance in hog large; do in_instance "$instance" systemd-run --quiet --unit=bystander sleep infinity; done
+for instance in hog large; do
+  # Its systemd may still be starting.
+  for try in {1..30}; do
+    ! in_instance "$instance" systemd-run --quiet --unit=bystander sleep infinity || break
+    [ "$try" -lt 30 ] || fail "$instance doesn't start a service"
+    sleep 1
+  done
+done
 before=$(services)
 status=0
 take_400_mib hog || status=$?
