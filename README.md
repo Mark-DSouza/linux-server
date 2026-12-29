@@ -241,7 +241,7 @@ Except for `wsl`, the load comes from a temporary container on the server, so th
 
 ### What a test leaves behind
 
-The scratch database and its login, the scratch bucket and its key, the containers (all named `loadtest…`) and the file for the disk test are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases, buckets and containers aren't touched. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
+The scratch database and its login, the scratch bucket and its key, the containers (all named `loadtest…`) and the file for the disk test are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases, buckets and containers aren't touched. It tries for at most 10 minutes. Whatever is left then is named in the results, and the next `--tags stop` tries again. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
 
 - **The backup** that the test `backup` made stays in the repository until it expires, like any other.
 - **WAL archive:** what a test writes to `db` also goes to the WAL archive in Garage, and stays there until the backups it belongs to expire, up to about two weeks. Until then it takes disk space, and a point-in-time restore over that period replays it.

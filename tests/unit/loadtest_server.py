@@ -36,7 +36,7 @@ CALM = {
 # container-total (how many containers fit in it), container-uses (bytes of the server's memory that each new container takes),
 # load-takes and backup-takes (seconds), day (in the db container), backups (what pgbackrest info prints) and backups-after (the same
 # after the next backup), backup-fails (once for each line), errors and
-# errors-during-backup (requests that garage refuses). The file loads gets a line when a load or a backup begins and when it ends.
+# errors-during-backup (requests that garage refuses), cut-off (S3 breaks off in the middle of so many answers). The file loads gets a line when a load or a backup begins and when it ends.
 INCUS = r'''
 cd "$SERVER"
 text=
@@ -252,6 +252,14 @@ class S3(BaseHTTPRequestHandler):
         self._answer()
 
     def do_GET(self):
+        cut_off = self.server.objects.parent / "cut-off"
+        if cut_off.exists() and (left := int(cut_off.read_text())):
+            cut_off.write_text(str(left - 1))
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"<ListBucketResult")
+            return
         bucket = f"{self._path().name}_"
         # A page of two, so that the clean-up has to ask again.
         names = sorted(p.name.removeprefix(bucket).replace("_", "/") for p in self.server.objects.glob(f"{bucket}*"))[:2]
@@ -292,6 +300,8 @@ class Server:
         }.items():
             (root / path).write_text(content)
         self.before = self.things()
+        # Seconds for a clean-up. Lower for a test in which something can't be removed.
+        self.patience = 30
         s3 = ThreadingHTTPServer(("127.0.0.1", 0), S3)
         s3.objects = root / "objects"
         threading.Thread(target=s3.serve_forever, daemon=True).start()
@@ -349,7 +359,7 @@ class Server:
         return {
             "args": [sys.executable, "-B", str(self.root / "program/loadtest"), *arguments],
             "env": os.environ | {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "SERVER": str(self.root),
-                                 "LOADTEST_ROOT": str(self.root), "LOADTEST_PATIENCE": "1"} | env,
+                                 "LOADTEST_ROOT": str(self.root), "LOADTEST_PATIENCE": str(self.patience)} | env,
             "text": True,
         }
 
