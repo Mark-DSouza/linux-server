@@ -30,8 +30,8 @@ def test_an_overload_that_the_server_takes_passes_and_cleans_up(server):
     assert verdict["writes"]["garage"]["confirmed"] >= 2
     assert verdict["noticed"] == {"db: too many clients": 3}
     assert "| practice | PASS |" in server.output
-    names = sorted(path.name for path in server.results.iterdir())
-    assert [name.partition("-overload")[2] for name in names] == ["-practice.json", "-practice.md", "s.md"]
+    names = sorted(path.name.partition("-overload")[2] for path in server.results.iterdir())
+    assert names == ["-practice.json", "-practice.md", "s.md"]
     # First the load, and the write check's own data only after it was compared.
     assert server.calls() == ["start", "end", "stop"]
     assert not (server.sessions / "current").exists()
@@ -205,6 +205,7 @@ def test_the_recovery_is_timed(server):
 
 def test_a_database_that_does_not_work_is_not_healthy(server):
     server.settings["limits"]["recovery_s"] = 1
+    server.settings["recovery_wait_s"] = 3
     server.begin()
     server.set("db-down")
     verdict = server.end()
@@ -316,6 +317,7 @@ def test_the_whole_session_has_to_end_before_the_backup(server):
 
 def test_no_load_on_a_server_that_can_not_be_measured(server):
     server.set("db-down")
+    server.settings["recovery_wait_s"] = 3
     verdict = server.session()
     assert not (server.root / "begun").exists()
     assert verdict["verdict"] == "undecided"

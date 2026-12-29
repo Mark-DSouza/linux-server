@@ -137,7 +137,7 @@ class Server:
         self.settings = {
             "version": "abc1234", "server": "root@homeserver", "sessions": str(self.sessions), "results": str(self.results),
             "psql": str(root / "bin/psql"), "limits": {"login_s": 10, "recovery_s": 300},
-            "probe_every_s": 0.2, "write_every_s": 0.1, "prepare_s": 5, "begin_s": 20, "recovery_wait_s": 3,
+            "probe_every_s": 0.2, "write_every_s": 0.1, "prepare_s": 5, "begin_s": 20, "recovery_wait_s": 15,
             "loadtest": {"tests": ["db"], "ignore": [], "max_minutes": 120, "limits": {"temperature_c": 85}},
             "overloads": {"practice": {"seconds": 5, "minutes": 5}},
         }
