@@ -5,15 +5,12 @@ kernel then does with the settings is up to tests/integration/host-reserve.
 """
 
 import configparser
-import json
-import os
 import shutil
 import subprocess
-import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-import yaml
-from render import REPO
+import role_cases
 
 # The host's memory and CPU, as MemoryMin and CPUWeight.
 SERVICES = {
@@ -37,31 +34,24 @@ EXPECTED = {
 } | {unit: {"Service": {"MemoryMin": memory}} for unit, memory in SERVICES.items()}
 
 
+CASES = {
+    "as it is": {},
+    "just large enough": {"host_reserve_memory": "768MiB"},
+    "too small": {"host_reserve_memory": "512MiB"},
+}
+
+
 class Host:
+    """A scratch directory for the units, a fake systemctl, and the results of the runs there."""
+
     def __init__(self, root):
         self.root = root
         self.units = root / "etc/systemd/system"
         self.units.mkdir(parents=True)
         (root / "bin").mkdir()
-        (root / "bin/systemctl").write_text(f'#!/bin/sh\necho "$@" >>{root}/systemctl.log\n')
+        (root / "bin/systemctl").write_text(f'#!/bin/sh\necho "$@" >>"{root}/systemctl-$RUN.log"\n')
         (root / "bin/systemctl").chmod(0o755)
-        (root / "ansible.cfg").write_text("")
-        (root / "play.yml").write_text(yaml.safe_dump([{
-            "hosts": "localhost", "gather_facts": False, "roles": ["host_reserve"],
-            "vars_files": [str(REPO / "inventory/group_vars/all/vars.yml")],
-        }]))
-
-    def apply(self, *arguments, **settings):
-        """Run the role. Returns its output, and whether it succeeded."""
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")} | {
-            "ANSIBLE_CONFIG": str(self.root / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(REPO / "roles"),
-            "PATH": f"{self.root}/bin:{os.environ['PATH']}"}
-        variables = {"ansible_python_interpreter": sys.executable, "host_reserve_unit_directory": str(self.units)} | settings
-        run = subprocess.run(
-            ["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", json.dumps(variables), "play.yml", *arguments],
-            cwd=self.root, env=env, text=True, check=False, capture_output=True)
-        assert run.returncode in (0, 2), run.stdout + run.stderr
-        return " ".join(run.stdout.split()), run.returncode == 0
+        self.results = []
 
     def drop_ins(self):
         found = {}
@@ -72,45 +62,63 @@ class Host:
             found[path.parent.name.removesuffix(".d")] = {name: dict(parser[name]) for name in parser.sections()}
         return found
 
-    def systemctl(self):
-        """What was asked of systemd, since the last call."""
-        log = self.root / "systemctl.log"
-        lines = log.read_text().splitlines() if log.exists() else []
-        log.unlink(missing_ok=True)
-        return lines
+    def systemctl(self, run):
+        """What was asked of systemd in this run."""
+        log = self.root / f"systemctl-{run}.log"
+        return log.read_text().splitlines() if log.exists() else []
 
 
-@pytest.fixture
-def host(tmp_path):
-    return Host(tmp_path)
+def apply(root, cases, *arguments, again=()):
+    """Run the role for {name: settings}. Returns {name: Host}."""
+    hosts = {name: Host(root / str(number)) for number, name in enumerate(cases)}
+    results = role_cases.results(root, {"name": "host_reserve"}, {
+        name: role_cases.Case(host.root, {"host_reserve_unit_directory": str(host.units)} | cases[name])
+        for name, host in hosts.items()}, *arguments, again=again)
+    for name, host in hosts.items():
+        host.results = results[name]
+    return hosts
 
 
-def test_the_units_get_their_share_and_systemd_only_reloads(host):
-    output, succeeded = host.apply()
-    assert succeeded, output
+@pytest.fixture(scope="module")
+def applied(tmp_path_factory):
+    """The host of each case, and of a dry run."""
+    # A dry run is an option of the whole playbook, so it has one of its own.
+    with ThreadPoolExecutor() as pool:
+        real = pool.submit(apply, tmp_path_factory.mktemp("reserve"), CASES, again=["as it is"])
+        dry = pool.submit(apply, tmp_path_factory.mktemp("dry"), {"a dry run": {}}, "--check")
+    return real.result() | dry.result()
+
+
+def test_the_units_get_their_share_and_systemd_only_reloads(applied):
+    host = applied["as it is"]
+    first, again = host.results
+    assert first.error is None
     # Only resource controls, and only for these units.
     assert host.drop_ins() == EXPECTED
-    assert host.systemctl() == ["daemon-reload"]
+    assert host.systemctl("first") == ["daemon-reload"]
 
-    output, succeeded = host.apply()
-    assert succeeded, output
-    assert "changed=0" in output
-    assert host.systemctl() == []
+    assert again.error is None
+    assert not again.changed
+    assert host.systemctl("again") == []
 
 
-def test_a_dry_run_changes_nothing(host):
-    output, succeeded = host.apply("--check")
-    assert succeeded, output
+def test_a_dry_run_changes_nothing(applied):
+    host = applied["a dry run"]
+    [result] = host.results
+    assert result.error is None
     assert host.drop_ins() == {}
-    assert host.systemctl() == []
+    assert host.systemctl("first") == []
 
 
-def test_systemd_accepts_the_settings(host, tool, tmp_path):
-    output, succeeded = host.apply()
-    assert succeeded, output
+def test_systemd_accepts_the_settings(applied, tool, tmp_path):
+    host = applied["as it is"]
+    assert host.results[0].error is None
+    units = tmp_path / "etc/systemd/system"
+    shutil.copytree(host.units, units)
     for unit in ["system.slice", "user.slice", *SERVICES]:
         kind = "" if unit.endswith(".slice") else "[Service]\nExecStart=/bin/sh\n"
-        (host.units / unit).write_text(f"[Unit]\nDescription=Test\nDefaultDependencies=no\n{kind}")
+        (units / unit).write_text(f"[Unit]\nDescription=Test\nDefaultDependencies=no\n{kind}")
+    (tmp_path / "bin").mkdir()
     shutil.copy(host.root / "bin/systemctl", tmp_path / "bin/sh")
     result = subprocess.run(
         [tool("systemd-analyze"), "verify", "--man=no", f"--root={tmp_path}", "system.slice", "user.slice", *SERVICES],
@@ -119,11 +127,14 @@ def test_systemd_accepts_the_settings(host, tool, tmp_path):
     assert (result.returncode, result.stdout) == (0, "")
 
 
-@pytest.mark.parametrize(("reserve", "fits"), [("768MiB", True), ("512MiB", False)])
-def test_what_is_protected_leaves_half_of_the_reserve_for_the_rest(host, reserve, fits):
-    output, succeeded = host.apply(host_reserve_memory=reserve)
-    assert succeeded is fits, output
-    if not fits:
-        assert "364 MiB" in output
-        assert "host_reserve_memory" in output
-        assert host.drop_ins() == {}
+def test_what_is_protected_may_be_half_of_the_reserve(applied):
+    [result] = applied["just large enough"].results
+    assert result.error is None
+
+
+def test_the_role_stops_if_the_rest_gets_less_than_half_of_the_reserve(applied):
+    host = applied["too small"]
+    [result] = host.results
+    assert "364 MiB" in result.error
+    assert "host_reserve_memory" in result.error
+    assert host.drop_ins() == {}
