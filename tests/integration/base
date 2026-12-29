@@ -21,8 +21,9 @@ sudo grep -q crashkernel= /boot/grub/grub.cfg || fail "No memory is reserved for
 on_disk() { sudo test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"; }
 sudo mkdir -p /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=volatile\n' | sudo tee /etc/systemd/journald.conf.d/10-test.conf >/dev/null
-sudo rm -rf /var/log/journal
 sudo systemctl restart systemd-journald
+# Only now: before, it would write a new one.
+sudo rm -rf /var/log/journal
 if on_disk; then fail "The journal is on disk already, so this test proves nothing"; fi
 installed() {
   local package
