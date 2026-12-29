@@ -1,0 +1,125 @@
+{
+  "id": "20261229t183013-b634",
+  "tests": [
+    "backup"
+  ],
+  "version": "ae32356",
+  "started": "2026-12-29T18:30:13+00:00",
+  "outcome": "finished",
+  "why": "",
+  "settings": {
+    "tests": [
+      "backup"
+    ],
+    "version": "ae32356",
+    "ignore": [],
+    "during_backup": false,
+    "max_minutes": 120,
+    "require_temperature": true,
+    "host_seconds": 30,
+    "step_seconds": 60,
+    "gain": 0.1,
+    "limits": {
+      "temperature_c": 85,
+      "written_gb": 100,
+      "disk_free_gib": 20,
+      "memory_available_mib": 256,
+      "ssh_login_s": 5,
+      "ssh_silent_s": 120,
+      "measurement_s": 30
+    },
+    "backup": {
+      "container": "db",
+      "service": "pgbackrest-backup.service",
+      "time": "02:30",
+      "minutes": 60,
+      "full_day": "Sun",
+      "stanza": "main",
+      "load": false,
+      "load_minutes": 15
+    },
+    "container": {
+      "image": "images:ubuntu/26.04",
+      "memory": "256MiB"
+    },
+    "containers": {
+      "memory_mib": 256,
+      "memory_left_mib": 768,
+      "launch_s": 120,
+      "most": 30
+    },
+    "combined": {
+      "seconds": 120,
+      "clients": 4,
+      "connections": 4
+    },
+    "wsl": {
+      "mib": 64
+    },
+    "disk": {
+      "mib": 2048
+    },
+    "garage": {
+      "container": "garage",
+      "endpoint": "http://10.77.0.10:3900",
+      "region": "garage",
+      "connections": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "small": {
+        "kib": 128,
+        "count": 2048
+      },
+      "large": {
+        "kib": 8192,
+        "count": 64
+      }
+    },
+    "db": {
+      "container": "db",
+      "address": "10.77.0.20",
+      "port": 5432,
+      "scale": 40,
+      "reads_per_write": 3,
+      "clients": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16,
+        24
+      ]
+    },
+    "id": "20261229t183013-b634"
+  },
+  "results": {
+    "backup": {
+      "title": "A backup of db without other load",
+      "backup": {
+        "under_load": false,
+        "state": "finished",
+        "why": "",
+        "made": {
+          "label": "20261227-023003F_20261229-183535D",
+          "type": "diff",
+          "start": 1798569335,
+          "seconds": 37,
+          "bytes": 638698259
+        },
+        "compared_with": null
+      },
+      "figures": []
+    }
+  },
+  "written": 2383937536,
+  "ended": "2026-12-29T18:36:14+00:00",
+  "left_behind": {},
+  "written_in_total": 25341247488
+}

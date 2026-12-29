@@ -1,0 +1,697 @@
+{
+  "id": "20261229t183718-49e4",
+  "tests": [
+    "combined",
+    "backup",
+    "wsl"
+  ],
+  "version": "ae32356",
+  "started": "2026-12-29T18:37:18+00:00",
+  "outcome": "finished",
+  "why": "",
+  "settings": {
+    "tests": [
+      "combined",
+      "backup",
+      "wsl"
+    ],
+    "version": "ae32356",
+    "ignore": [],
+    "during_backup": false,
+    "max_minutes": 120,
+    "require_temperature": true,
+    "host_seconds": 30,
+    "step_seconds": 60,
+    "gain": 0.1,
+    "limits": {
+      "temperature_c": 85,
+      "written_gb": 100,
+      "disk_free_gib": 20,
+      "memory_available_mib": 256,
+      "ssh_login_s": 5,
+      "ssh_silent_s": 120,
+      "measurement_s": 30
+    },
+    "backup": {
+      "container": "db",
+      "service": "pgbackrest-backup.service",
+      "time": "02:30",
+      "minutes": 60,
+      "full_day": "Sun",
+      "stanza": "main",
+      "load": true,
+      "load_minutes": 15
+    },
+    "container": {
+      "image": "images:ubuntu/26.04",
+      "memory": "256MiB"
+    },
+    "containers": {
+      "memory_mib": 256,
+      "memory_left_mib": 768,
+      "launch_s": 120,
+      "most": 30
+    },
+    "combined": {
+      "seconds": 120,
+      "clients": 4,
+      "connections": 4
+    },
+    "wsl": {
+      "mib": 64
+    },
+    "disk": {
+      "mib": 2048
+    },
+    "garage": {
+      "container": "garage",
+      "endpoint": "http://10.77.0.10:3900",
+      "region": "garage",
+      "connections": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "small": {
+        "kib": 128,
+        "count": 2048
+      },
+      "large": {
+        "kib": 8192,
+        "count": 64
+      }
+    },
+    "db": {
+      "container": "db",
+      "address": "10.77.0.20",
+      "port": 5432,
+      "scale": 40,
+      "reads_per_write": 3,
+      "clients": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16,
+        24
+      ]
+    },
+    "id": "20261229t183718-49e4"
+  },
+  "results": {
+    "combined": {
+      "title": "Everything together: load on db and garage, while containers are launched and deleted",
+      "figures": [
+        {
+          "what": "db: reads and writes, 4 clients",
+          "where": "service alone",
+          "figure": 33.8,
+          "unit": "transactions/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.056,
+            "disk_busy": 0.989,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.25,
+            "memory_available": 2479550464,
+            "ssh_login_s": 2.31,
+            "disk_written": 100802560
+          }
+        },
+        {
+          "what": "db: time for a read",
+          "where": "service alone",
+          "figure": 42.98,
+          "unit": "ms",
+          "response_ms": {
+            "average": 42.98,
+            "p95": 86.61
+          },
+          "server": {
+            "cpu_busy": 0.056,
+            "disk_busy": 0.989,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.25,
+            "memory_available": 2479550464,
+            "ssh_login_s": 2.31,
+            "disk_written": 100802560
+          }
+        },
+        {
+          "what": "db: time for a write",
+          "where": "service alone",
+          "figure": 364.21,
+          "unit": "ms",
+          "response_ms": {
+            "average": 364.21,
+            "p95": 576.73
+          },
+          "server": {
+            "cpu_busy": 0.056,
+            "disk_busy": 0.989,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.25,
+            "memory_available": 2479550464,
+            "ssh_login_s": 2.31,
+            "disk_written": 100802560
+          }
+        },
+        {
+          "what": "garage: uploads of small objects, 2 connections",
+          "where": "service alone",
+          "figure": 5.4,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 543.73,
+            "p95": 1841.57
+          },
+          "server": {
+            "cpu_busy": 0.159,
+            "disk_busy": 0.991,
+            "memory_waiting": 0.005,
+            "cpu_temp_c": 51.0,
+            "memory_available": 2464813056,
+            "ssh_login_s": 0.94,
+            "disk_written": 700776448
+          }
+        },
+        {
+          "what": "garage: downloads of small objects, 2 connections",
+          "where": "service alone",
+          "figure": 25.8,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 90.4,
+            "p95": 249.99
+          },
+          "server": {
+            "cpu_busy": 0.159,
+            "disk_busy": 0.991,
+            "memory_waiting": 0.005,
+            "cpu_temp_c": 51.0,
+            "memory_available": 2464813056,
+            "ssh_login_s": 0.94,
+            "disk_written": 700776448
+          }
+        },
+        {
+          "what": "Incus: launching a container",
+          "where": "service alone",
+          "figure": 10.9,
+          "unit": "s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.247,
+            "disk_busy": 0.661,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 67.75,
+            "memory_available": 2421440512,
+            "ssh_login_s": 1.8,
+            "disk_written": 452132864
+          }
+        },
+        {
+          "what": "db: reads and writes, 4 clients",
+          "where": "combined run",
+          "figure": 13.7,
+          "unit": "transactions/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "db: time for a read",
+          "where": "combined run",
+          "figure": 74.2,
+          "unit": "ms",
+          "response_ms": {
+            "average": 74.2,
+            "p95": 185.33
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "db: time for a write",
+          "where": "combined run",
+          "figure": 947.85,
+          "unit": "ms",
+          "response_ms": {
+            "average": 947.85,
+            "p95": 1815.12
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "garage: uploads of small objects, 2 connections",
+          "where": "combined run",
+          "figure": 1.0,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 2870.14,
+            "p95": 9462.97
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "garage: downloads of small objects, 2 connections",
+          "where": "combined run",
+          "figure": 14.0,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 167.3,
+            "p95": 330.63
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "Incus: launching a container",
+          "where": "combined run",
+          "figure": 59.5,
+          "unit": "s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        }
+      ]
+    },
+    "backup": {
+      "title": "A backup of db during the combined load",
+      "backup": {
+        "under_load": true,
+        "state": "finished",
+        "why": "",
+        "made": {
+          "label": "20261227-023003F_20261229-185728D",
+          "type": "diff",
+          "start": 1798570648,
+          "seconds": 493,
+          "bytes": 639066899
+        },
+        "compared_with": {
+          "label": "20261227-023003F_20261229-183535D",
+          "type": "diff",
+          "start": 1798569335,
+          "seconds": 37,
+          "bytes": 638698259
+        }
+      },
+      "figures": [
+        {
+          "what": "db: reads and writes, 4 clients",
+          "where": "combined run",
+          "figure": 13.7,
+          "unit": "transactions/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "db: time for a read",
+          "where": "combined run",
+          "figure": 74.2,
+          "unit": "ms",
+          "response_ms": {
+            "average": 74.2,
+            "p95": 185.33
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "db: time for a write",
+          "where": "combined run",
+          "figure": 947.85,
+          "unit": "ms",
+          "response_ms": {
+            "average": 947.85,
+            "p95": 1815.12
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "garage: uploads of small objects, 2 connections",
+          "where": "combined run",
+          "figure": 1.0,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 2870.14,
+            "p95": 9462.97
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "garage: downloads of small objects, 2 connections",
+          "where": "combined run",
+          "figure": 14.0,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 167.3,
+            "p95": 330.63
+          },
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "Incus: launching a container",
+          "where": "combined run",
+          "figure": 59.5,
+          "unit": "s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.14,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2396995584,
+            "ssh_login_s": 0.97,
+            "disk_written": 301035520
+          }
+        },
+        {
+          "what": "db: reads and writes, 4 clients",
+          "where": "run during a backup",
+          "figure": 11.1,
+          "unit": "transactions/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        },
+        {
+          "what": "db: time for a read",
+          "where": "run during a backup",
+          "figure": 93.92,
+          "unit": "ms",
+          "response_ms": {
+            "average": 93.92,
+            "p95": 243.0
+          },
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        },
+        {
+          "what": "db: time for a write",
+          "where": "run during a backup",
+          "figure": 1148.19,
+          "unit": "ms",
+          "response_ms": {
+            "average": 1148.19,
+            "p95": 2425.54
+          },
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        },
+        {
+          "what": "garage: uploads of small objects, 2 connections",
+          "where": "run during a backup",
+          "figure": 0.9,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 3299.97,
+            "p95": 11129.14
+          },
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        },
+        {
+          "what": "garage: downloads of small objects, 2 connections",
+          "where": "run during a backup",
+          "figure": 14.0,
+          "unit": "objects/s",
+          "response_ms": {
+            "average": 223.76,
+            "p95": 685.88
+          },
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        },
+        {
+          "what": "Incus: launching a container",
+          "where": "run during a backup",
+          "figure": 59.6,
+          "unit": "s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 63.25,
+            "memory_available": 2361614336,
+            "ssh_login_s": 2.4,
+            "disk_written": 307879936
+          }
+        }
+      ]
+    },
+    "wsl": {
+      "title": "From WSL: what a user gets over the network",
+      "figures": [
+        {
+          "what": "WSL waits for an answer",
+          "where": "network alone",
+          "figure": 10.7,
+          "unit": "ms",
+          "response_ms": {
+            "average": 10.7,
+            "p95": 12.2
+          },
+          "server": {
+            "cpu_busy": 0.246,
+            "disk_busy": 0.053,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.625,
+            "memory_available": 2466242560,
+            "ssh_login_s": 0.84,
+            "disk_written": 23457792
+          }
+        },
+        {
+          "what": "From WSL to the server",
+          "where": "network alone",
+          "figure": 90.1,
+          "unit": "Mbit/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.246,
+            "disk_busy": 0.053,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.625,
+            "memory_available": 2466242560,
+            "ssh_login_s": 0.84,
+            "disk_written": 23457792
+          }
+        },
+        {
+          "what": "From the server to WSL",
+          "where": "network alone",
+          "figure": 73.8,
+          "unit": "Mbit/s",
+          "response_ms": null,
+          "server": {
+            "cpu_busy": 0.246,
+            "disk_busy": 0.053,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.625,
+            "memory_available": 2466242560,
+            "ssh_login_s": 0.84,
+            "disk_written": 23457792
+          }
+        },
+        {
+          "what": "WSL waits for an answer",
+          "where": "read in db",
+          "figure": 19.4,
+          "unit": "ms",
+          "response_ms": {
+            "average": 19.4,
+            "p95": 51.7
+          },
+          "server": {
+            "cpu_busy": 0.044,
+            "disk_busy": 0.611,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 61.5,
+            "memory_available": 2459267072,
+            "ssh_login_s": 0.97,
+            "disk_written": 24121344
+          }
+        },
+        {
+          "what": "WSL waits for an answer",
+          "where": "write in db",
+          "figure": 129.4,
+          "unit": "ms",
+          "response_ms": {
+            "average": 129.4,
+            "p95": 148.3
+          },
+          "server": {
+            "cpu_busy": 0.044,
+            "disk_busy": 0.611,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 61.5,
+            "memory_available": 2459267072,
+            "ssh_login_s": 0.97,
+            "disk_written": 24121344
+          }
+        },
+        {
+          "what": "From WSL to the server",
+          "where": "upload to garage",
+          "figure": 48.7,
+          "unit": "Mbit/s",
+          "server": {
+            "cpu_busy": 0.155,
+            "disk_busy": 0.247,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 58.5,
+            "memory_available": 2470727680,
+            "ssh_login_s": 4.49,
+            "disk_written": 96350208
+          }
+        },
+        {
+          "what": "From the server to WSL",
+          "where": "download from garage",
+          "figure": 53.5,
+          "unit": "Mbit/s",
+          "server": {
+            "cpu_busy": 0.17,
+            "disk_busy": 0.085,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 60.0,
+            "memory_available": 2446376960,
+            "ssh_login_s": 4.49,
+            "disk_written": 5984256
+          }
+        }
+      ]
+    }
+  },
+  "written": 8010792960,
+  "ended": "2026-12-29T19:08:52+00:00",
+  "left_behind": {},
+  "written_in_total": 33352040448
+}

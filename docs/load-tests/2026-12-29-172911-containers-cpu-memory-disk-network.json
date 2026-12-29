@@ -1,0 +1,919 @@
+{
+  "id": "20261229t172911-1679",
+  "tests": [
+    "containers",
+    "cpu",
+    "memory",
+    "disk",
+    "network"
+  ],
+  "version": "ae32356",
+  "started": "2026-12-29T17:29:11+00:00",
+  "outcome": "finished",
+  "why": "",
+  "settings": {
+    "tests": [
+      "containers",
+      "cpu",
+      "memory",
+      "disk",
+      "network"
+    ],
+    "version": "ae32356",
+    "ignore": [],
+    "during_backup": false,
+    "max_minutes": 120,
+    "require_temperature": true,
+    "host_seconds": 30,
+    "step_seconds": 60,
+    "gain": 0.1,
+    "limits": {
+      "temperature_c": 85,
+      "written_gb": 100,
+      "disk_free_gib": 20,
+      "memory_available_mib": 256,
+      "ssh_login_s": 5,
+      "ssh_silent_s": 120,
+      "measurement_s": 30
+    },
+    "backup": {
+      "container": "db",
+      "service": "pgbackrest-backup.service",
+      "time": "02:30",
+      "minutes": 60,
+      "full_day": "Sun",
+      "stanza": "main",
+      "load": true,
+      "load_minutes": 15
+    },
+    "container": {
+      "image": "images:ubuntu/26.04",
+      "memory": "256MiB"
+    },
+    "containers": {
+      "memory_mib": 256,
+      "memory_left_mib": 768,
+      "launch_s": 120,
+      "most": 30
+    },
+    "combined": {
+      "seconds": 120,
+      "clients": 4,
+      "connections": 4
+    },
+    "wsl": {
+      "mib": 64
+    },
+    "disk": {
+      "mib": 2048
+    },
+    "garage": {
+      "container": "garage",
+      "endpoint": "http://10.77.0.10:3900",
+      "region": "garage",
+      "connections": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "small": {
+        "kib": 128,
+        "count": 2048
+      },
+      "large": {
+        "kib": 8192,
+        "count": 64
+      }
+    },
+    "db": {
+      "container": "db",
+      "address": "10.77.0.20",
+      "port": 5432,
+      "scale": 40,
+      "reads_per_write": 3,
+      "clients": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16,
+        24
+      ]
+    },
+    "id": "20261229t172911-1679"
+  },
+  "results": {
+    "containers": {
+      "title": "Containers that do nothing",
+      "memory_mib": 256,
+      "next_to": {
+        "db": "512MiB",
+        "garage": "256MiB"
+      },
+      "launches": [
+        {
+          "name": "loadtest-20261229t172911-1679-2",
+          "launch_s": 2.02,
+          "ready_s": 9.85,
+          "memory": 25743360,
+          "memory_available": 2654347264,
+          "server": {
+            "cpu_busy": 0.243,
+            "disk_busy": 0.56,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 60.75,
+            "memory_available": 2636558336,
+            "ssh_login_s": 1.72,
+            "disk_written": 28614656
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-3",
+          "launch_s": 1.91,
+          "ready_s": 9.49,
+          "memory": 25546752,
+          "memory_available": 2619351040,
+          "server": {
+            "cpu_busy": 0.264,
+            "disk_busy": 0.671,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 62.5,
+            "memory_available": 2619158528,
+            "ssh_login_s": 0.64,
+            "disk_written": 34287616
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-4",
+          "launch_s": 1.96,
+          "ready_s": 9.74,
+          "memory": 27217920,
+          "memory_available": 2591494144,
+          "server": {
+            "cpu_busy": 0.265,
+            "disk_busy": 0.709,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.375,
+            "memory_available": 2580328448,
+            "ssh_login_s": 0.69,
+            "disk_written": 34729984
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-5",
+          "launch_s": 1.91,
+          "ready_s": 9.19,
+          "memory": 27324416,
+          "memory_available": 2542014464,
+          "server": {
+            "cpu_busy": 0.265,
+            "disk_busy": 0.639,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 63.125,
+            "memory_available": 2536329216,
+            "ssh_login_s": 0.66,
+            "disk_written": 33308672
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-6",
+          "launch_s": 1.91,
+          "ready_s": 9.19,
+          "memory": 27111424,
+          "memory_available": 2472144896,
+          "server": {
+            "cpu_busy": 0.272,
+            "disk_busy": 0.648,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 66.125,
+            "memory_available": 2472144896,
+            "ssh_login_s": 0.68,
+            "disk_written": 34197504
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-7",
+          "launch_s": 1.91,
+          "ready_s": 9.45,
+          "memory": 27131904,
+          "memory_available": 2485305344,
+          "server": {
+            "cpu_busy": 0.256,
+            "disk_busy": 0.646,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 64.375,
+            "memory_available": 2468245504,
+            "ssh_login_s": 1.69,
+            "disk_written": 34410496
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-8",
+          "launch_s": 1.81,
+          "ready_s": 9.6,
+          "memory": 27987968,
+          "memory_available": 2452045824,
+          "server": {
+            "cpu_busy": 0.261,
+            "disk_busy": 0.658,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 64.0,
+            "memory_available": 2435231744,
+            "ssh_login_s": 0.94,
+            "disk_written": 35086336
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-9",
+          "launch_s": 1.76,
+          "ready_s": 9.79,
+          "memory": 28700672,
+          "memory_available": 2429480960,
+          "server": {
+            "cpu_busy": 0.224,
+            "disk_busy": 0.569,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 64.625,
+            "memory_available": 2420973568,
+            "ssh_login_s": 2.85,
+            "disk_written": 34258944
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-10",
+          "launch_s": 2.01,
+          "ready_s": 10.15,
+          "memory": 25096192,
+          "memory_available": 2390728704,
+          "server": {
+            "cpu_busy": 0.231,
+            "disk_busy": 0.629,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 62.375,
+            "memory_available": 2378797056,
+            "ssh_login_s": 3.38,
+            "disk_written": 36319232
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-11",
+          "launch_s": 2.11,
+          "ready_s": 10.65,
+          "memory": 25268224,
+          "memory_available": 2323349504,
+          "server": {
+            "cpu_busy": 0.247,
+            "disk_busy": 0.725,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 62.75,
+            "memory_available": 2323349504,
+            "ssh_login_s": 0.95,
+            "disk_written": 35504128
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-12",
+          "launch_s": 1.86,
+          "ready_s": 9.5,
+          "memory": 27160576,
+          "memory_available": 2314752000,
+          "server": {
+            "cpu_busy": 0.269,
+            "disk_busy": 0.669,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 64.5,
+            "memory_available": 2304761856,
+            "ssh_login_s": 6.59,
+            "disk_written": 39075840
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-13",
+          "launch_s": 1.86,
+          "ready_s": 10.45,
+          "memory": 27783168,
+          "memory_available": 2276806656,
+          "server": {
+            "cpu_busy": 0.223,
+            "disk_busy": 0.618,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 64.5,
+            "memory_available": 2274516992,
+            "ssh_login_s": 1.22,
+            "disk_written": 36532224
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-14",
+          "launch_s": 1.81,
+          "ready_s": 10.39,
+          "memory": 27152384,
+          "memory_available": 2244444160,
+          "server": {
+            "cpu_busy": 0.239,
+            "disk_busy": 0.625,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 63.0,
+            "memory_available": 2240110592,
+            "ssh_login_s": 5.68,
+            "disk_written": 40902656
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-15",
+          "launch_s": 2.06,
+          "ready_s": 10.55,
+          "memory": 26214400,
+          "memory_available": 2205458432,
+          "server": {
+            "cpu_busy": 0.243,
+            "disk_busy": 0.661,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 62.0,
+            "memory_available": 2205458432,
+            "ssh_login_s": 2.9,
+            "disk_written": 35303424
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-16",
+          "launch_s": 2.06,
+          "ready_s": 11.15,
+          "memory": 27783168,
+          "memory_available": 2157645824,
+          "server": {
+            "cpu_busy": 0.251,
+            "disk_busy": 0.728,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 66.5,
+            "memory_available": 2157645824,
+            "ssh_login_s": 2.28,
+            "disk_written": 40787968
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-17",
+          "launch_s": 1.86,
+          "ready_s": 10.45,
+          "memory": 27607040,
+          "memory_available": 2127073280,
+          "server": {
+            "cpu_busy": 0.232,
+            "disk_busy": 0.626,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 57.5,
+            "memory_available": 2127073280,
+            "ssh_login_s": 5.26,
+            "disk_written": 36192256
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-18",
+          "launch_s": 2.06,
+          "ready_s": 10.5,
+          "memory": 27127808,
+          "memory_available": 2104090624,
+          "server": {
+            "cpu_busy": 0.248,
+            "disk_busy": 0.657,
+            "memory_waiting": 0.006,
+            "cpu_temp_c": 64.125,
+            "memory_available": 2087763968,
+            "ssh_login_s": 5.26,
+            "disk_written": 33153024
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-19",
+          "launch_s": 2.47,
+          "ready_s": 11.66,
+          "memory": 27893760,
+          "memory_available": 2078613504,
+          "server": {
+            "cpu_busy": 0.215,
+            "disk_busy": 0.65,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 60.0,
+            "memory_available": 2058883072,
+            "ssh_login_s": 2.66,
+            "disk_written": 38690816
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-20",
+          "launch_s": 2.31,
+          "ready_s": 11.55,
+          "memory": 27803648,
+          "memory_available": 2034999296,
+          "server": {
+            "cpu_busy": 0.249,
+            "disk_busy": 0.724,
+            "memory_waiting": 0.003,
+            "cpu_temp_c": 61.125,
+            "memory_available": 2028244992,
+            "ssh_login_s": 2.68,
+            "disk_written": 38391808
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-21",
+          "launch_s": 1.96,
+          "ready_s": 12.36,
+          "memory": 26304512,
+          "memory_available": 1985077248,
+          "server": {
+            "cpu_busy": 0.234,
+            "disk_busy": 0.764,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 62.75,
+            "memory_available": 1960669184,
+            "ssh_login_s": 3.16,
+            "disk_written": 35246080
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-22",
+          "launch_s": 2.41,
+          "ready_s": 11.41,
+          "memory": 27799552,
+          "memory_available": 2001735680,
+          "server": {
+            "cpu_busy": 0.264,
+            "disk_busy": 0.74,
+            "memory_waiting": 0.013,
+            "cpu_temp_c": 62.125,
+            "memory_available": 1946464256,
+            "ssh_login_s": 9.47,
+            "disk_written": 39153664
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-23",
+          "launch_s": 1.96,
+          "ready_s": 10.85,
+          "memory": 27447296,
+          "memory_available": 2012688384,
+          "server": {
+            "cpu_busy": 0.265,
+            "disk_busy": 0.744,
+            "memory_waiting": 0.019,
+            "cpu_temp_c": 62.25,
+            "memory_available": 1973923840,
+            "ssh_login_s": 2.85,
+            "disk_written": 37928960
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-24",
+          "launch_s": 2.06,
+          "ready_s": 10.39,
+          "memory": 26300416,
+          "memory_available": 2022223872,
+          "server": {
+            "cpu_busy": 0.255,
+            "disk_busy": 0.701,
+            "memory_waiting": 0.011,
+            "cpu_temp_c": 65.625,
+            "memory_available": 1978232832,
+            "ssh_login_s": 2.03,
+            "disk_written": 39755776
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-25",
+          "launch_s": 2.01,
+          "ready_s": 10.5,
+          "memory": 25030656,
+          "memory_available": 2030059520,
+          "server": {
+            "cpu_busy": 0.267,
+            "disk_busy": 0.694,
+            "memory_waiting": 0.023,
+            "cpu_temp_c": 64.125,
+            "memory_available": 1976897536,
+            "ssh_login_s": 1.88,
+            "disk_written": 40493056
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-26",
+          "launch_s": 2.16,
+          "ready_s": 11.75,
+          "memory": 28295168,
+          "memory_available": 2033459200,
+          "server": {
+            "cpu_busy": 0.246,
+            "disk_busy": 0.772,
+            "memory_waiting": 0.017,
+            "cpu_temp_c": 64.75,
+            "memory_available": 1999409152,
+            "ssh_login_s": 1.71,
+            "disk_written": 39936000
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-27",
+          "launch_s": 2.06,
+          "ready_s": 10.2,
+          "memory": 26034176,
+          "memory_available": 2038521856,
+          "server": {
+            "cpu_busy": 0.253,
+            "disk_busy": 0.659,
+            "memory_waiting": 0.012,
+            "cpu_temp_c": 64.0,
+            "memory_available": 2010181632,
+            "ssh_login_s": 11.89,
+            "disk_written": 34942976
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-28",
+          "launch_s": 2.11,
+          "ready_s": 10.1,
+          "memory": 26398720,
+          "memory_available": 2028929024,
+          "server": {
+            "cpu_busy": 0.258,
+            "disk_busy": 0.671,
+            "memory_waiting": 0.01,
+            "cpu_temp_c": 63.25,
+            "memory_available": 1999368192,
+            "ssh_login_s": 1.85,
+            "disk_written": 39063552
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-29",
+          "launch_s": 2.01,
+          "ready_s": 10.81,
+          "memory": 27844608,
+          "memory_available": 2034302976,
+          "server": {
+            "cpu_busy": 0.264,
+            "disk_busy": 0.717,
+            "memory_waiting": 0.017,
+            "cpu_temp_c": 63.5,
+            "memory_available": 2011615232,
+            "ssh_login_s": 1.73,
+            "disk_written": 43167744
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-30",
+          "launch_s": 1.96,
+          "ready_s": 10.1,
+          "memory": 26345472,
+          "memory_available": 2018926592,
+          "server": {
+            "cpu_busy": 0.256,
+            "disk_busy": 0.687,
+            "memory_waiting": 0.009,
+            "cpu_temp_c": 63.75,
+            "memory_available": 2006974464,
+            "ssh_login_s": 1.73,
+            "disk_written": 40738816
+          }
+        },
+        {
+          "name": "loadtest-20261229t172911-1679-31",
+          "launch_s": 2.16,
+          "ready_s": 11.66,
+          "memory": 25894912,
+          "memory_available": 1995280384,
+          "server": {
+            "cpu_busy": 0.242,
+            "disk_busy": 0.755,
+            "memory_waiting": 0.016,
+            "cpu_temp_c": 63.75,
+            "memory_available": 1958268928,
+            "ssh_login_s": 1.83,
+            "disk_written": 34922496
+          }
+        }
+      ],
+      "ended": "the test launches no more than 30",
+      "available_before": 2671337472
+    },
+    "cpu": {
+      "title": "CPU of the host: looking for prime numbers",
+      "figures": [
+        {
+          "what": "1 thread",
+          "where": "",
+          "figure": 435.43,
+          "unit": "events/s",
+          "server": {
+            "cpu_busy": 0.277,
+            "disk_busy": 0.101,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 65.0,
+            "memory_available": 2677456896,
+            "ssh_login_s": 1.81,
+            "disk_written": 20504576
+          }
+        },
+        {
+          "what": "4 threads",
+          "where": "",
+          "figure": 1507.0,
+          "unit": "events/s",
+          "server": {
+            "cpu_busy": 0.984,
+            "disk_busy": 0.026,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 73.5,
+            "memory_available": 2699616256,
+            "ssh_login_s": 1.35,
+            "disk_written": 3465216
+          }
+        }
+      ]
+    },
+    "memory": {
+      "title": "Memory of the host",
+      "figures": [
+        {
+          "what": "Reading, 1 thread",
+          "where": "",
+          "figure": 5231,
+          "unit": "MiB/s",
+          "server": {
+            "cpu_busy": 0.285,
+            "disk_busy": 0.042,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 65.875,
+            "memory_available": 2647470080,
+            "ssh_login_s": 3.09,
+            "disk_written": 3600384
+          }
+        },
+        {
+          "what": "Reading, 4 threads",
+          "where": "",
+          "figure": 11256,
+          "unit": "MiB/s",
+          "server": {
+            "cpu_busy": 0.971,
+            "disk_busy": 0.045,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 67.25,
+            "memory_available": 2674118656,
+            "ssh_login_s": 1.79,
+            "disk_written": 1093632
+          }
+        },
+        {
+          "what": "Writing, 1 thread",
+          "where": "",
+          "figure": 3200,
+          "unit": "MiB/s",
+          "server": {
+            "cpu_busy": 0.323,
+            "disk_busy": 0.029,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 73.375,
+            "memory_available": 2660876288,
+            "ssh_login_s": 2.76,
+            "disk_written": 2883584
+          }
+        },
+        {
+          "what": "Writing, 4 threads",
+          "where": "",
+          "figure": 4797,
+          "unit": "MiB/s",
+          "server": {
+            "cpu_busy": 0.957,
+            "disk_busy": 0.03,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 72.375,
+            "memory_available": 2684510208,
+            "ssh_login_s": 2.01,
+            "disk_written": 2818048
+          }
+        }
+      ]
+    },
+    "disk": {
+      "title": "Disk of the host, and the Incus pool on it: a file of 2048 MiB, large (1 MiB) and small (4 KiB) requests, one at a time",
+      "figures": [
+        {
+          "what": "Large sequential writes",
+          "where": "host",
+          "figure": 111.7,
+          "unit": "MB/s",
+          "response_ms": {
+            "average": 9.22,
+            "p95": 8.98
+          },
+          "server": {
+            "cpu_busy": 0.054,
+            "disk_busy": 0.924,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 62.25,
+            "memory_available": 2708627456,
+            "ssh_login_s": 1.75,
+            "disk_written": 2080604160
+          }
+        },
+        {
+          "what": "Large sequential writes",
+          "where": "pool",
+          "figure": 91.4,
+          "unit": "MB/s",
+          "response_ms": {
+            "average": 11.29,
+            "p95": 25.3
+          },
+          "server": {
+            "cpu_busy": 0.13,
+            "disk_busy": 0.664,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 61.0,
+            "memory_available": 2711015424,
+            "ssh_login_s": 0.87,
+            "disk_written": 2154029056
+          }
+        },
+        {
+          "what": "Large sequential reads",
+          "where": "host",
+          "figure": 117.8,
+          "unit": "MB/s",
+          "response_ms": {
+            "average": 8.88,
+            "p95": 8.98
+          },
+          "server": {
+            "cpu_busy": 0.055,
+            "disk_busy": 0.929,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 63.75,
+            "memory_available": 2686562304,
+            "ssh_login_s": 1.75,
+            "disk_written": 136024064
+          }
+        },
+        {
+          "what": "Large sequential reads",
+          "where": "pool",
+          "figure": 90.6,
+          "unit": "MB/s",
+          "response_ms": {
+            "average": 11.55,
+            "p95": 22.68
+          },
+          "server": {
+            "cpu_busy": 0.062,
+            "disk_busy": 0.881,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 51.375,
+            "memory_available": 2708598784,
+            "ssh_login_s": 1.1,
+            "disk_written": 1810432
+          }
+        },
+        {
+          "what": "Small random reads",
+          "where": "host",
+          "figure": 106.1,
+          "unit": "reads/s",
+          "response_ms": {
+            "average": 9.4,
+            "p95": 14.88
+          },
+          "server": {
+            "cpu_busy": 0.043,
+            "disk_busy": 0.959,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.75,
+            "memory_available": 2685157376,
+            "ssh_login_s": 1.55,
+            "disk_written": 2797568
+          }
+        },
+        {
+          "what": "Small random reads",
+          "where": "pool",
+          "figure": 100.0,
+          "unit": "reads/s",
+          "response_ms": {
+            "average": 9.97,
+            "p95": 15.4
+          },
+          "server": {
+            "cpu_busy": 0.038,
+            "disk_busy": 0.942,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.75,
+            "memory_available": 2702983168,
+            "ssh_login_s": 0.94,
+            "disk_written": 2113536
+          }
+        },
+        {
+          "what": "Small random writes",
+          "where": "host",
+          "figure": 94.1,
+          "unit": "writes/s",
+          "response_ms": {
+            "average": 10.6,
+            "p95": 16.06
+          },
+          "server": {
+            "cpu_busy": 0.049,
+            "disk_busy": 0.958,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 60.0,
+            "memory_available": 2678673408,
+            "ssh_login_s": 1.88,
+            "disk_written": 13287424
+          }
+        },
+        {
+          "what": "Small random writes",
+          "where": "pool",
+          "figure": 8.8,
+          "unit": "writes/s",
+          "response_ms": {
+            "average": 113.0,
+            "p95": 122.16
+          },
+          "server": {
+            "cpu_busy": 0.037,
+            "disk_busy": 0.964,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 57.375,
+            "memory_available": 2705915904,
+            "ssh_login_s": 1.0,
+            "disk_written": 39026688
+          }
+        }
+      ]
+    },
+    "network": {
+      "title": "Network between the server and WSL, over SSH",
+      "figures": [
+        {
+          "what": "Delay, there and back",
+          "where": "",
+          "figure": 9.0,
+          "unit": "ms",
+          "response_ms": {
+            "average": 9.0,
+            "p95": 10.9
+          },
+          "server": {
+            "cpu_busy": 0.245,
+            "disk_busy": 0.026,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.0,
+            "memory_available": 2676269056,
+            "ssh_login_s": 2.22,
+            "disk_written": 9699328
+          }
+        },
+        {
+          "what": "From WSL to the server",
+          "where": "",
+          "figure": 77.1,
+          "unit": "Mbit/s",
+          "server": {
+            "cpu_busy": 0.245,
+            "disk_busy": 0.026,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.0,
+            "memory_available": 2676269056,
+            "ssh_login_s": 2.22,
+            "disk_written": 9699328
+          }
+        },
+        {
+          "what": "From the server to WSL",
+          "where": "",
+          "figure": 71.4,
+          "unit": "Mbit/s",
+          "server": {
+            "cpu_busy": 0.245,
+            "disk_busy": 0.026,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.0,
+            "memory_available": 2676269056,
+            "ssh_login_s": 2.22,
+            "disk_written": 9699328
+          }
+        }
+      ]
+    }
+  },
+  "written": 6472003584,
+  "ended": "2026-12-29T17:47:59+00:00",
+  "left_behind": {},
+  "written_in_total": 6472003584
+}
