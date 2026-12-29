@@ -378,7 +378,7 @@ Health: all OK (checked 28 Dec 18:27 UTC)
 | It reports | Until |
 |---|---|
 | A failed service on the host, in `db` or in `garage`, also while systemd keeps trying to start it | it works again, or `systemctl reset-failed <service>` |
-| `db` or `garage` isn't running | it runs |
+| `db`, `garage`, or Postgres or Garage in it isn't running, also if you stopped it yourself, or it is still starting | it runs |
 | A failed backup, or none for 26 hours | there is a newer one, also one made by hand |
 | A filesystem that is at least `health_disk_percent` (85%) full | it has space again |
 | Something that couldn't be checked, for example because Incus doesn't answer | it can be checked |
@@ -390,7 +390,7 @@ Health: all OK (checked 28 Dec 18:27 UTC)
 - **It never slows down a login.** `homeserver-health.timer` runs the check 3 minutes after a boot, and then again 5 minutes after the last one ended. The login only prints the last result, from memory. If that is older than 15 minutes, or there is none yet, the login says so: `*** Health: unknown. …`.
 - **To check now:** `sudo homeserver-health check`. `homeserver-health` prints the last result again, and `--json` after either gives it to programs.
 - **Not every cause can be told apart.** Only a panic leaves a record, and the watchdog only with `sp5100_tco`. With `softdog`, a restart by the watchdog looks the same as a loss of power. A reboot or shutdown that you asked for isn't reported, unless it hung.
-- **It isn't an alert.** It only shows when you log in, and it can't tell that a service works, only that systemd hasn't given up on it. `ansible-playbook verify.yml` tests that.
+- **It isn't an alert.** It only shows when you log in, and it can't tell that a service works, only that systemd has it running. `ansible-playbook verify.yml` tests that.
 
 The settings are in `roles/health/defaults/main.yml`. What the check remembers is in `/var/lib/homeserver-health`, and the last result in `/run/homeserver-health`.
 
