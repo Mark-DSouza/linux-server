@@ -14,7 +14,6 @@ from typing import NamedTuple
 import yaml
 from render import REPO
 
-
 # Python runs this first in each module. Ansible sends a module with its libraries as a zip
 # file, and Python compiles those anew every time, which takes half of a module's time. This
 # keeps the compiled code for the next one. Without it the tests are only slower.
