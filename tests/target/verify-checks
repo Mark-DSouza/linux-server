@@ -42,7 +42,6 @@ check_wifi_power_save_off  skipped: a runner has no Wi-Fi card
 check_wifi_power_save_at_boot  skipped: a runner has no Wi-Fi card
 check_boot_not_waiting_on_ethernet  skipped: the netplan steps are skipped, a runner has no installer netplan file
 check_ethernet_optional_dhcp  skipped: the netplan steps are skipped, a runner has no installer netplan file
-check_disk_usage_warning
 check_btop
 check_battery_conservation  skipped: a runner has no battery
 
@@ -111,3 +110,7 @@ check_pgbackrest_retention
 check_pgbackrest_backup_in_garage
 check_pgbackrest_point_in_time_restore
 check_pgbackrest_scratch_cleaned_up
+
+# --- health
+check_health_recent
+check_health_at_login
