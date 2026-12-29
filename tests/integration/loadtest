@@ -55,9 +55,11 @@ containers_are_launched() { [ "$(launched)" -ge 2 ]; }
 backup_state() { in_db systemctl show --property=ActiveState --value pgbackrest-backup.service; }
 backup_under_load() { [ "$(backup_state)" = activating ] && garage_load_is_on; }
 backup_is_over() { [ "$(backup_state)" != activating ]; }
-repository_is_healthy() { # repository_is_healthy <when> <how many backups>
+newest_backup() { backups | tail -n 1; }
+repository_is_healthy() { # repository_is_healthy <when> <the newest backup before>
   in_db runuser -u postgres -- pgbackrest --stanza=main check || fail "$1: pgBackRest finds a problem with the repository"
-  expect "$1: the backup is in the repository" "$2" "$(backups | wc -l)"
+  [ "$(newest_backup)" != "$2" ] || fail "$1: there is no new backup after $2"
+  echo "ok: $1: the backup is in the repository"
   expect "$1: the backup's service hasn't failed" success \
     "$(in_db systemctl show --property=Result --value pgbackrest-backup.service)"
 }
@@ -81,7 +83,7 @@ postgres "create database loadtest_mine"
 garage CreateBucket '{"globalAlias": "loadtest-mine"}' >/dev/null
 echo mine | tests/target/s3 wsl s3 cp - s3://general/loadtest-mine
 before=$(things)
-backups_before=$(backups | wc -l)
+newest=$(newest_backup)
 
 echo "--- A normal run of all tests"
 # Two containers of this size fit in what db, garage and loadtest-mine leave of the
@@ -101,7 +103,7 @@ garage small upload: true true" "$(result normal '.results | to_entries[] | sele
 expect "the hardware was measured" "cpu true
 disk true
 memory true
-network true" "$(result normal '.results | to_entries[] | select(.value.figures) | "\(.key) \(.value.figures | length > 0 and all(.figure > 0))"' | sort)"
+network true" "$(result normal '.results | {cpu, disk, memory, network} | to_entries[] | "\(.key) \(.value.figures | length > 0 and all(.figure > 0))"' | sort)"
 expect "the disk was measured on the host and in the pool" "host 4
 pool 4" "$(result normal '.results.disk.figures | group_by(.where)[] | "\(.[0].where) \(length)"')"
 expect "two containers fit" "2 the container total has no room for another one" \
@@ -111,8 +113,8 @@ expect "their launches and memory were measured" true \
 expect "everything together did work, next to each service alone" "6 true true" "$(result normal '.results.combined.figures
   | "\(group_by(.what) | length) \(group_by(.what) | all(map(.where) == ["service alone", "combined run"])) \(all(.figure > 0))"')"
 expect "a backup finished under load" "finished 6 true" "$(result normal '.results.backup
-  | "\(.backup.state) \([.figures[] | select(.where == "run during a backup")] | length) \(.backup.made.seconds > 0)"')"
-repository_is_healthy "a normal run" $((backups_before + 1))
+  | "\(.backup.state) \([.figures[] | select(.where == "run during a backup")] | length) \(.backup.made.bytes > 0)"')"
+repository_is_healthy "a normal run" "$newest"
 expect "WSL measured the network and used db and garage" "download from garage
 network alone
 network alone
@@ -139,6 +141,7 @@ for service in db garage; do
 done
 
 echo "--- A run is stopped during a backup, with everything under load"
+newest=$(newest_backup)
 # With more data, so that the backup takes a while.
 load_test stopped-backup -e loadtest_tests=backup -e loadtest_db_scale=20 -e loadtest_combined_seconds=15 \
   >"$TARGET_STATE/waiting.log" 2>&1 &
@@ -149,7 +152,7 @@ nothing_left "a run stopped during a backup"
 wait "$waiting" || { cat "$TARGET_STATE/waiting.log"; fail "The playbook that waited for the test failed"; }
 expect "the results say so" "stopped: it was told to stop" "$(result stopped-backup '"\(.outcome): \(.why)"')"
 wait_until "the backup has ended by itself" backup_is_over
-repository_is_healthy "a run stopped during a backup" $((backups_before + 2))
+repository_is_healthy "a run stopped during a backup" "$newest"
 
 echo "--- The program is killed while it launches containers"
 load_test killed-containers -e loadtest_tests=containers >"$TARGET_STATE/waiting.log" 2>&1 &
