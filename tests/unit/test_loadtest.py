@@ -68,7 +68,7 @@ def test_a_refused_request_to_garage_fails_the_run(server):
 
 def test_the_hardware_of_the_host(server):
     server.settings["tests"] = ["cpu", "disk", "memory", "network"]
-    server.set("network", '{"delay_ms": {"average": 8.1, "p95": 12.5}, "to_server_mbit": 41.5, "to_wsl_mbit": 55.2}')
+    server.set("wsl-network", '{"delay_ms": {"average": 8.1, "p95": 12.5}, "to_server_mbit": 41.5, "to_wsl_mbit": 55.2}')
     results = server.run()
     assert results["outcome"] == "finished", server.output
     figures = {
@@ -110,9 +110,11 @@ def test_the_disk_test_can_only_write_a_file_of_its_own(server):
 
 def test_a_network_that_wsl_can_not_measure_fails_the_run(server):
     server.settings["tests"] = ["network"]
-    server.set("network", "")
+    # It is asked twice, because one failure can be the Wi-Fi.
+    server.set("wsl-network", "\n\n")
     results = server.run()
-    assert (results["outcome"], results["why"]) == ("failed", "RuntimeError: WSL could not measure the network")
+    assert (server.root / "wsl-asked").read_text() == "network 1\n" * 2
+    assert (results["outcome"], results["why"]) == ("failed", "RuntimeError: WSL could not do this: network")
 
 
 RAN_OUT = [
@@ -193,7 +195,7 @@ def test_stop_stops_the_unit(server):
 
 
 def test_an_unknown_test_is_refused(server):
-    for tests, why in ((["nonsense"], "There is no load test 'nonsense'. There are: cpu, db, disk, garage, memory, network"), ([], "No load test was chosen")):
+    for tests, why in ((["nonsense"], "There is no load test 'nonsense'. There are: backup, combined, containers, cpu, "), ([], "No load test was chosen")):
         server.settings["tests"] = tests
         refused = server.call("start")
         assert refused.returncode == 1

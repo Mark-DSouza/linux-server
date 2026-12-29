@@ -44,6 +44,9 @@ def unit_is_active():
     return asked.stdout.strip() not in ("inactive", "failed", "unknown")
 
 
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
 def minutes(clock):
     hours, _, rest = clock.partition(":")
     return int(hours) * 60 + int(rest[:2])
@@ -56,12 +59,19 @@ def refuse_near_the_backup(settings):
     if output(*db, "systemctl", "show", "--property=ActiveState", "--value", backup["service"]) not in ("inactive", "failed"):
         sys.exit("A backup is running. Try again when it has finished, or add -e loadtest_during_backup=true.")
     # In the container's own time zone, as its timer has it.
-    now = minutes(output(*db, "date", "+%H:%M"))
+    clock, today = output(*db, "env", "LC_ALL=C", "date", "+%H:%M %a").split()
+    now = minutes(clock)
     until_backup = (minutes(backup["time"]) - now) % (24 * 60)
     since_backup = (now - minutes(backup["time"])) % (24 * 60)
     if until_backup <= settings["max_minutes"] or since_backup < backup["minutes"]:
         sys.exit(f"Too close to the nightly backup at {backup['time']}: a test can take {settings['max_minutes']} minutes, and the "
                  f"backup gets {backup['minutes']}. Try again later, or add -e loadtest_during_backup=true.")
+    # The backup's service makes a full one on this day. Another one would make the oldest full backup expire.
+    tomorrow = DAYS[(DAYS.index(today) + 1) % 7]
+    if "backup" in settings["tests"] and backup["full_day"] in (today, tomorrow if now + settings["max_minutes"] >= 24 * 60 else today):
+        sys.exit(f"The nightly backup is a full one on {backup['full_day']}, and the test 'backup' would make another. The oldest full backup "
+                 "would expire, and with it about a week in which db can be restored to any moment. Try again on another day, "
+                 "leave out this test, or add -e loadtest_during_backup=true.")
 
 
 def start():
@@ -94,11 +104,11 @@ def start():
         "id": settings["id"], "tests": settings["tests"], "version": settings["version"],
         "started": now.isoformat(timespec="seconds"), "outcome": "running", "why": "", "settings": settings, "results": {},
     })
-    # From here on, WSL has to log in now and then: see stop_conditions.py.
+    # From here on, WSL has to log in now and then: see stop_conditions.py. The directory is only for root, because
+    # what a test wants from WSL can hold a password.
     state.LOGIN.parent.mkdir(parents=True, exist_ok=True)
+    state.LOGIN.parent.chmod(0o700)
     state.LOGIN.write_text("")
-    # Of a test that was cut off.
-    state.NETWORK_WANTED.unlink(missing_ok=True)
     properties = {
         "Type": "exec",
         # A stop asks only `run` to end. It ends the commands that it started.
@@ -158,6 +168,8 @@ def after_run():
 def clean_up():
     """Remove what a test created, and finish its results file. Whether nothing is left."""
     with state.lock():
+        # Nobody waits for an answer any more.
+        state.WSL_WANTED.unlink(missing_ok=True)
         left = created.remove_all()
         for what, why in left.items():
             print(f"NOT removed: {what}: {why}")

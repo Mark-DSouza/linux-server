@@ -91,6 +91,13 @@ class Guard:
             self.check()
             time.sleep(0.05)
 
+    def next(self):
+        """The next measurement: what the server is like now."""
+        seen = len(self._measurements)
+        while len(self._measurements) == seen:
+            self.wait(0.05)
+        return self._measurements[-1]
+
     @property
     def written(self):
         """Bytes written to the disk since the test started."""
@@ -164,29 +171,55 @@ class Run:
         and `details` what its class needs."""
         created.create(kind, name, self.id, make, **details)
 
+    def remove(self, kind, name):
+        """Remove something that `create` made, before the test ends."""
+        self.guard.check()
+        created.remove(kind, name)
+
+    def launch(self, name, memory):
+        """Launch a container with this memory cap. Returns a clock: the seconds since the launch began."""
+        begin = []
+
+        def make():
+            begin.append(time.monotonic())
+            self.command(
+                "incus", "launch", self.settings["container"]["image"], name, "--ephemeral",
+                "--config", f"{created.MARK}={self.id}", "--config", f"limits.memory={memory}",
+                # Ubuntu 26.04's systemd needs it in a container.
+                "--config", "security.nesting=true")
+
+        self.create("container", name, make)
+        return lambda: round(time.monotonic() - begin[0], 2)
+
     def load_container(self, packages, before=""):
         """The temporary container that makes the load, with these Ubuntu packages. Its name.
 
         All tests of a run share it: the first one launches it. `before` is a shell script to run before the installation.
         """
         if not self._load_container:
-            self._load_container = self._launch(f"loadtest-{self.id}")
+            name = f"loadtest-{self.id}"
+            self.launch(name, self.settings["container"]["memory"])
+            self.inside(name, "for try in $(seq 60); do getent hosts archive.ubuntu.com && exit; sleep 1; done; exit 1")
+            self._load_container = name
         self.inside(self._load_container, f"{before}{INSTALL}{packages} >/dev/null")
         return self._load_container
-
-    def _launch(self, name):
-        settings = self.settings["container"]
-        self.create("container", name, lambda: self.command(
-            "incus", "launch", settings["image"], name, "--ephemeral",
-            "--config", f"{created.MARK}={self.id}", "--config", f"limits.memory={settings['memory']}",
-            # Ubuntu 26.04's systemd needs it in a container.
-            "--config", "security.nesting=true"))
-        self.inside(name, "for try in $(seq 60); do getent hosts archive.ubuntu.com && exit; sleep 1; done; exit 1")
-        return name
 
     def inside(self, container, script, stdin="", finish=False):
         """Run a shell script in a container and return its output."""
         return self.command("incus", "exec", container, "--", "sh", "-ec", script, stdin=stdin, finish=finish)
+
+    def ask_wsl(self, what, settings):
+        """Let WSL do something, and return its answer. files/watch-run sees it at its next login and knows what to do."""
+        # Twice, because one failure can be the Wi-Fi.
+        for _ in range(2):
+            state.WSL_ANSWER.unlink(missing_ok=True)
+            state.replace(state.WSL_WANTED, f"{what} {json.dumps(settings)}\n")
+            # Without WSL, a stop condition ends this.
+            while not state.WSL_ANSWER.exists():
+                self.guard.wait(0.5)
+            if answer := state.WSL_ANSWER.read_text().strip():
+                return json.loads(answer)
+        raise RuntimeError(f"WSL could not do this: {what}")
 
     @contextlib.contextmanager
     def figure(self, result, what, where=""):

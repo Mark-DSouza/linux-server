@@ -26,6 +26,14 @@ ENDS = {
     ("garage", "stopped"): ["apt-get", "--connections=2"],
     ("garage", "fails"): ["ImportKey", "CreateBucket", "launch", "--connections=2"],
     ("garage", "killed"): ["ImportKey", "CreateBucket", "--connections=2"],
+    # The first one doesn't count, and is deleted before the others are launched.
+    ("containers", "stopped"): ["-3 --ephemeral", "is-system-running"],
+    ("containers", "fails"): ["-3 --ephemeral"],
+    ("containers", "killed"): ["-3 --ephemeral", "delete"],
+    # Here the first one is launched while there is load on db and garage.
+    ("combined", "stopped"): ["-1 --ephemeral", "--client=4"],
+    ("combined", "fails"): ["-1 --ephemeral"],
+    ("combined", "killed"): ["-1 --ephemeral", "delete"],
 }
 
 

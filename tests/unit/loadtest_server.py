@@ -2,8 +2,8 @@
 
 `incus` is a fake with containers, databases, logins, buckets and keys in files, S3 is a
 server in this process that doesn't check signatures, and `measure` plays recorded measurements. The program is started as systemd does it: `loadtest run`, and
-`loadtest clean-up` after it, however it ended. tests/integration/loadtest does it with
-the real ones.
+`loadtest clean-up` after it, however it ended. What WSL does for a test is a file
+wsl-<what>, with an answer on each line. tests/integration/loadtest does it with the real ones.
 """
 
 import json
@@ -32,7 +32,11 @@ CALM = {
 
 # Files in $SERVER: containers/<name> (its user.loadtest), databases/<name> (owner), logins/<name> (comment), keys/<id> (name),
 # buckets/<name> (its key), objects/<bucket>_<name>, throughput (clients or connections, and work per second), unit (state of homeserver-loadtest), and what the test wants: fail or hang (the call that contains this
-# text), slow-launch, down (Postgres refuses the first connection), no-drop, clock and backup (in the db container), connections.
+# text), slow-launch, down (Postgres refuses the first connection), no-drop, clock and backup (in the db container), connections,
+# container-total (how many containers fit in it), container-uses (bytes of the server's memory that each new container takes),
+# load-takes and backup-takes (seconds), day (in the db container), backups (what pgbackrest info prints) and backups-after (the same
+# after the next backup), backup-fails (once for each line), errors and
+# errors-during-backup (requests that garage refuses). The file loads gets a line when a load or a backup begins and when it ends.
 INCUS = r'''
 cd "$SERVER"
 text=
@@ -88,6 +92,12 @@ garage() { # garage <endpoint>
   esac
 }
 
+load() { # load <name>
+  echo "begin $1" >>loads
+  if [ "$1" = backup ]; then sleep "$(file backup-takes 0)"; else sleep "$(file load-takes 0)"; fi
+  echo "end $1" >>loads
+}
+
 if asked "$hang" "$*" "$text"; then
   touch hanging
   [ "$1" = launch ] || sleep 60
@@ -96,6 +106,13 @@ if asked "$fail" "$*" "$text"; then echo "fake failure" >&2; exit 1; fi
 
 case $1 in
   launch)
+    fits=$(file container-total)
+    if [ -n "$fits" ] && [ "$(ls containers | wc -l)" -ge "$fits" ]; then
+      echo 'Error: Failed instance creation: Reached maximum aggregate value "2022MiB" for "limits.memory" in project "default"' >&2
+      exit 1
+    fi
+    mkdir -p "sys/fs/cgroup/lxc.payload.$3"
+    printf '%s\n' "anon 20971520" "file 73400320" "kernel 10485760" "shmem 1048576" >"sys/fs/cgroup/lxc.payload.$3/memory.stat"
     [[ $* =~ user.loadtest=([^ ]+) ]]
     printf %s "${BASH_REMATCH[1]}" >"containers/$3"
     if [ -e slow-launch ]; then # Incus goes on alone, and shows the container only at the end.
@@ -106,7 +123,8 @@ case $1 in
   list)
     separator="["
     for path in containers/*; do
-      printf '%s{"name": "%s", "config": {"user.loadtest": "%s"}}' "$separator" "${path#*/}" "$(cat "$path")"
+      printf '%s{"name": "%s", "status": "Running", "config": {"user.loadtest": "%s"}, "expanded_config": {"limits.memory": "256MiB"}}' \
+        "$separator" "${path#*/}" "$(cat "$path")"
       separator=", "
     done
     echo "]" ;;
@@ -136,9 +154,22 @@ case $1 in
           [[ $text == *";"* ]] && text=${text#*;} || text=
           sql "${statement#"${statement%%[! ]*}"}" || exit 1
         done ;;
-      *" date "*) file clock 12:00 ;;
+      *" date "*) echo "$(file clock 12:00) $(file day Wed)" ;;
+      *" pgbackrest "*" info") cat backups ;;
+      *"systemctl start pgbackrest-backup.service"*)
+        [ ! -e errors-during-backup ] || mv errors-during-backup errors
+        load backup
+        if [ -s backup-fails ]; then
+          sed -i 1d backup-fails
+          echo "Job for pgbackrest-backup.service failed" >&2
+          exit 1
+        fi
+        mv backups-after backups ;;
+      *"journalctl --unit=pgbackrest-backup.service"*) echo "P00  ERROR: [082]: WAL segment was not archived before the 60000ms timeout" ;;
+      *is-system-running*) ;;
       *" systemctl "*) file backup inactive ;;
       *--connections=*)
+        [[ $* =~ " "(upload|download)" " ]] && load "${BASH_REMATCH[1]}"
         [[ $* =~ --connections=([0-9]+) ]]
         # In 2 seconds. The times are in microseconds.
         echo "result $((2 * $(sed -n "s/^${BASH_REMATCH[1]} //p" throughput))) 2000000 20000 35000 $(file errors 0)" ;;
@@ -155,6 +186,7 @@ case $1 in
         printf '{"jobs": [{"%s": {"io_bytes": %s, "total_ios": %s, "runtime": 2000, "clat_ns": {"mean": 11000000, "percentile": {"95.000000": 25000000}}}}]}\n' \
           "${BASH_REMATCH[2]}" $((n * BASH_REMATCH[3] * 1024)) "$n" ;;
       *--client=*)
+        load db
         [[ $* =~ --client=([0-9]+) ]]
         tps=$(sed -n "s/^${BASH_REMATCH[1]} //p" throughput)
         # Three reads and one write, as pgbench logs them: client, number, microseconds, script, time.
@@ -164,7 +196,7 @@ case $1 in
 esac
 '''
 MEASURE = r'''
-import os, sys, time
+import json, os, sys, time
 from pathlib import Path
 lines = (Path(os.environ["SERVER"]) / "measurements").read_text().splitlines()
 if "--once" in sys.argv:
@@ -174,12 +206,29 @@ for line in lines:
     time.sleep(0.05)
 for _ in [] if "--once" in sys.argv or (Path(os.environ["SERVER"]) / "measure-ends").exists() else range(1000):
     time.sleep(0.05)
-    if not (Path(os.environ["SERVER"]) / "measure-hangs").exists():
+    if (Path(os.environ["SERVER"]) / "container-uses").exists():
+        # db, garage and loadtest-mine were there before.
+        new = len(os.listdir(Path(os.environ["SERVER"]) / "containers")) - 3
+        last = json.loads(lines[-1])
+        last["memory_available"] -= new * int((Path(os.environ["SERVER"]) / "container-uses").read_text())
+        print(json.dumps(last), flush=True)
+    elif not (Path(os.environ["SERVER"]) / "measure-hangs").exists():
         print(lines[-1], flush=True)
-    # WSL, in tests/network.py.
-    wanted = Path(os.environ["SERVER"]) / "run/homeserver-loadtest/network-wanted"
-    if wanted.exists() and (Path(os.environ["SERVER"]) / "network").exists():
-        wanted.with_name("network-measured").write_text((Path(os.environ["SERVER"]) / "network").read_text())
+    # WSL, for Run.ask_wsl.
+    wanted = Path(os.environ["SERVER"]) / "run/homeserver-loadtest/wsl-wanted"
+    if wanted.exists():
+        what, settings = wanted.read_text().split(maxsplit=1)
+        answers = Path(os.environ["SERVER"]) / f"wsl-{what}"
+        if answers.exists():
+            # A line for each time that it's asked. The last one stays.
+            answer, *more = answers.read_text().split("\n")
+            answers.write_text("\n".join(more or [answer]))
+            with (Path(os.environ["SERVER"]) / "wsl-asked").open("a") as asked:
+                asked.write(f"{what} {settings}")
+            wanted.unlink()
+            new = wanted.with_name("wsl-answer.new")
+            new.write_text(answer)
+            new.replace(wanted.with_name("wsl-answer"))
 '''
 
 
@@ -255,9 +304,13 @@ class Server:
                 "temperature_c": 85, "written_gb": 100, "disk_free_gib": 20, "memory_available_mib": 256,
                 "ssh_login_s": 5, "ssh_silent_s": 120, "measurement_s": 30,
             },
-            "backup": {"container": "db", "service": "pgbackrest-backup.service", "time": "02:30", "minutes": 60},
+            "backup": {"container": "db", "service": "pgbackrest-backup.service", "time": "02:30", "minutes": 60,
+                       "full_day": "Sun", "stanza": "main", "load": True, "load_minutes": 15},
             "container": {"image": "images:ubuntu/26.04", "memory": "256MiB"},
             "host_seconds": 1,
+            "wsl": {"mib": 64},
+            "containers": {"memory_mib": 256, "memory_left_mib": 768, "launch_s": 120, "most": 5},
+            "combined": {"seconds": 0, "clients": 4, "connections": 4},
             "disk": {"mib": 1},
             "db": {"container": "db", "address": "10.77.0.20", "port": 5432, "scale": 1, "reads_per_write": 3,
                    "clients": [1, 2]},
@@ -342,3 +395,18 @@ def together(root, cases, run):
     """run(server, case) for each case, four at a time, each with a server of its own. The results, in order."""
     with ThreadPoolExecutor(4) as pool:
         return list(pool.map(lambda numbered: run(Server(root / str(numbered[0])), numbered[1]), enumerate(cases)))
+
+
+def at_the_same_time(server):
+    """Which loads were on together, in order."""
+    groups, on = [], set()
+    for line in (server.root / "loads").read_text().splitlines():
+        what, load = line.split()
+        if what == "begin":
+            if not on:
+                groups.append(set())
+            on.add(load)
+            groups[-1].add(load)
+        else:
+            on.remove(load)
+    return groups

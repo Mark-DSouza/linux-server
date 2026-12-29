@@ -3,14 +3,17 @@
 # Wait in WSL until the load test on the server and its clean-up are done, with a
 # new SSH login every few seconds. Each login tells the server how long the one
 # before it took, as measured here: see ssh_login_s in homeserver-loadtest/measure.
-# When the logins stop coming, the test ends by itself. When a test wants to know how
-# fast the network is, this runs measure-network and gives the server the answer.
+# When the logins stop coming, the test ends by itself. When a test wants something from
+# WSL (Run.ask_wsl), this runs measure-network or load-services and gives the server the answer.
 set -euo pipefail
 
 server=$1
 every=${WATCH_EVERY:-5}
-# Seconds: for one login, and without any before this gives up.
+# Seconds: for one login, for what a test wants from WSL, and without any login before
+# this gives up. It doesn't log in while WSL does something, so that the logins and the
+# load aren't in each other's way: that has to end before loadtest_ssh_silent_limit_s.
 limit=30
+work_limit=90
 give_up=${WATCH_GIVE_UP:-600}
 
 now() { echo "${EPOCHREALTIME//[.,]/}"; } # in microseconds
@@ -29,18 +32,45 @@ while [ "$pid" -gt 1 ] && [ -r "/proc/$pid/cmdline" ]; do
   pid=$(awk '$1 == "PPid:" {print $2}' "/proc/$pid/status")
 done
 
-took=
-heard=$SECONDS
-while true; do
+end_with_the_playbook() {
   if [ -n "$playbook" ] && ! kill -0 "$playbook" 2>/dev/null; then
     echo "ansible-playbook is gone. The load test stops and cleans up by itself." >&2
     exit 1
   fi
+}
+
+work=
+result=$(mktemp)
+# `timeout` ends everything it started.
+trap '[ -z "$work" ] || kill "$work" 2>/dev/null || true; rm -f "$result"' EXIT
+do_work() { # do_work <what> <settings>: leaves the answer in $result, or nothing if it failed
+  local here command
+  here=$(dirname "$0")
+  : >"$result"
+  case $1 in
+    network) command=("$here/measure-network" "$server" "$2") ;;
+    db | upload | download) command=("$here/load-services" "$1") ;;
+    *) echo "The server wants something that WSL doesn't know: $1" >&2; return ;;
+  esac
+  timeout "$work_limit" "${command[@]}" <<<"$2" >"$result" &
+  work=$!
+  while kill -0 "$work" 2>/dev/null; do
+    end_with_the_playbook
+    sleep 0.2
+  done
+  wait "$work" || : >"$result"
+  work=
+}
+
+took=
+heard=$SECONDS
+while true; do
+  end_with_the_playbook
   begin=$(now)
   # is-active prints the state, and fails for all but `active`.
   answer=$(timeout "$limit" ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout="$limit" "$server" \
-    "{ echo '$took' >/run/homeserver-loadtest/ssh-login; } 2>/dev/null; systemctl is-active homeserver-loadtest; cat /run/homeserver-loadtest/network-wanted 2>/dev/null") || true
-  { read -r state; read -r network; } <<<"$answer"$'\n' || true
+    "{ echo '$took' >/run/homeserver-loadtest/ssh-login; } 2>/dev/null; systemctl is-active homeserver-loadtest; cat /run/homeserver-loadtest/wsl-wanted 2>/dev/null") || true
+  { read -r state; read -r what settings; } <<<"$answer"$'\n' || true
   if [ -n "$state" ]; then
     heard=$SECONDS
     took=$(awk -v us="$(($(now) - begin))" 'BEGIN {printf "%.2f", us / 1000000}')
@@ -50,10 +80,10 @@ while true; do
   case $state in
     inactive | failed | unknown) exit 0 ;;
   esac
-  if [ "$state" = active ] && [ -n "$network" ]; then
-    measured=$("$(dirname "$0")/measure-network" "$server" "$network") || measured=
+  if [ "$state" = active ] && [ -n "$what" ]; then
+    do_work "$what" "$settings"
     timeout "$limit" ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout="$limit" "$server" \
-      "cd /run/homeserver-loadtest && cat >network-measured.new && mv network-measured.new network-measured" <<<"$measured" || true
+      "cd /run/homeserver-loadtest && rm -f wsl-wanted && cat >wsl-answer.new && mv wsl-answer.new wsl-answer" <"$result" || true
   fi
   if [ $((SECONDS - heard)) -ge "$give_up" ]; then
     echo "The server has not been reachable for $((SECONDS - heard)) s. The load test stops and cleans up by itself." >&2
