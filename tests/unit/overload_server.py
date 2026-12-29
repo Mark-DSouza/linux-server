@@ -47,9 +47,10 @@ case $command in
   *"loadtest start")
     [ ! -e refuses ] || { cat refuses; exit 1; }
     cat >"started-$(($(ls started-* 2>/dev/null | wc -l) + 1))"
-    echo start >>calls
     rm -f begun
-    echo active >unit ;;
+    echo active >unit
+    # Last, because a test may wait for it.
+    echo start >>calls ;;
   *overload.json) [ ! -e no-logins ] && sed "s/ID/$(id)/" logins ;;
   *overload-begin) date +%s%N >begun ;;
   *is-active*)
