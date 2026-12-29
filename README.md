@@ -26,6 +26,7 @@ docs/adr/                       why some things are the way they are
 site.yml                        applies the roles in order (base → host_reserve → tailscale → incus → garage → database → pgbackrest → health)
 verify.yml                      acceptance checks, run from WSL against the live server
 loadtest.yml                    load tests, only when you ask for them (see Load tests)
+overload.yml                    overload tests, only in an agreed session (see Overload tests)
 roles/<name>/                   one role per layer
 ```
 

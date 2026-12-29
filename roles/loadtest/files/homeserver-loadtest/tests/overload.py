@@ -108,11 +108,13 @@ class Overload:
 
     def hand_over(self):
         """Give WSL its logins, and wait until it says that it measures."""
-        def logins(suffix="", keep=False):
-            return {"db": db.login(self.run, suffix, keep), "garage": garage.scratch(self.run, suffix, keep).login()}
+        def logins(*which):
+            return {"db": db.login(self.run, *which), "garage": garage.scratch(self.run, *which).login()}
 
-        handed_over = {"id": self.run.id, "check": logins("-check", keep=True)}
+        # This one is kept: see db.login.
+        handed_over = {"id": self.run.id, "check": logins("-check", True)}
         if self.settings.get("from_wsl"):
+            # The same as for `services`.
             handed_over["load"] = logins()
         state.OVERLOAD_BEGIN.unlink(missing_ok=True)
         state.replace(state.OVERLOAD, json.dumps(handed_over))

@@ -41,7 +41,8 @@ def test_only_a_run_that_asks_for_it_makes_a_backup():
     """An extra backup can make the oldest differential one expire early."""
     default = yaml.safe_load((REPO / "roles/loadtest/defaults/main.yml").read_text())["loadtest_tests"]
     every = {path.stem for path in (PROGRAM / "tests").glob("*.py")}
-    assert every - set(default) == {"backup"}
+    # overload.yml runs that one.
+    assert every - set(default) == {"backup", "overload"}
 
 
 def test_a_backup_during_the_combined_load(with_backups):

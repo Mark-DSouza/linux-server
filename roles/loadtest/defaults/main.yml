@@ -125,6 +125,8 @@ loadtest_overload_data:
   db: { scale: 10 }
   garage: { small: { count: 512 }, large: { count: 2 } }
   combined: { seconds: 10, clients: 8, connections: 8 }
+  # An overloaded server may take longer to measure itself. After this many seconds without that, the load ends.
+  limits: { measurement_s: 120 }
 
 # An overload fails if an SSH login takes longer than this, or if the server is healthy only later than this
 # after the load, in seconds. It waits longer than that, to see whether the server recovers at all.

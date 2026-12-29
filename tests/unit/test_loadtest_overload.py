@@ -4,7 +4,7 @@ import json
 import signal
 
 import pytest
-from loadtest_server import GIB, Server, at_the_same_time
+from loadtest_server import CALM, GIB, Server, at_the_same_time
 
 
 @pytest.fixture
@@ -121,6 +121,20 @@ def test_containers_are_created_quickly(server):
     assert not [name for name in kept(server) if name == "containers"]
 
 
+def test_load_from_wsl_next_to_load_on_the_server(server):
+    server.overload(services=True, from_wsl={"connections": 40})
+    overload(server)
+    # One scratch database for both, and one for the write check.
+    assert sum("create database" in call for call in server.calls()) == 2
+    assert sum("CreateBucket" in call for call in server.calls()) == 2
+
+
+def test_an_overload_only_runs_from_its_own_playbook(server):
+    refused = server.call("start")
+    assert refused.returncode == 1
+    assert "overload.yml" in refused.stdout
+
+
 def test_a_full_server_refuses_new_containers_and_that_is_noticed(server):
     server.overload(launches=2)
     server.set("container-total", "3")
@@ -169,7 +183,6 @@ def test_a_stop_ends_the_load(server, number, result):
 
 
 def test_the_temperature_ends_it_but_slow_logins_and_little_memory_do_not(server):
-    from loadtest_server import CALM
     low = CALM | {"memory_available": 10 * 1024**2, "ssh_silent_s": 500, "ssh_login_s": 60}
     server.overload(containers=1, loops=1)
     server.measure(low, low)
@@ -177,7 +190,6 @@ def test_the_temperature_ends_it_but_slow_logins_and_little_memory_do_not(server
 
 
 def test_too_hot(server):
-    from loadtest_server import CALM
     server.overload(containers=1, loops=1, seconds=30)
     server.measure(*[CALM] * 5, CALM | {"cpu_temp_c": 85.0})
     results = server.run()

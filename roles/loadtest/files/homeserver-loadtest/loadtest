@@ -85,6 +85,8 @@ def refuse_settings(settings):
             sys.exit(f"There is no load test '{test}'. There are: {', '.join(sorted(p.stem for p in (HERE / 'tests').glob('*.py')))}")
     if not settings["tests"]:
         sys.exit("No load test was chosen")
+    if ("overload" in settings["tests"]) != ("overload" in settings):
+        sys.exit("An overload has a playbook of its own: overload.yml")
     if refused := set(settings["ignore"]) - CAN_BE_IGNORED:
         sys.exit(f"These stop conditions can't be switched off: {', '.join(sorted(refused))}")
 
