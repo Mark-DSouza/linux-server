@@ -40,12 +40,13 @@ def login(run):
     """Create the scratch database, empty, and return what a client needs to use it."""
     name = database(run)
     password = secrets.token_hex(16)
+    settings = run.settings["db"]
     # `finish`: it takes a moment, and a half finished one is hard to find again.
     run.create("db_login", name, lambda: admin(
         run, f"begin; create role \"{name}\" login password '{password}'; comment on role \"{name}\" is '{run.id}'; commit;",
-        finish=True))
-    run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', finish=True))
-    settings = run.settings["db"]
+        finish=True), container=settings["container"])
+    run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', finish=True),
+               container=settings["container"])
     return {"host": settings["address"], "port": settings["port"], "database": name, "user": name, "password": password}
 
 

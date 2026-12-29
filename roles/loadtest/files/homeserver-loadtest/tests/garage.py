@@ -27,11 +27,12 @@ def scratch(run):
     settings = run.settings["garage"]
     name = f"loadtest-{run.id}"
     key, secret = f"GK{secrets.token_hex(12)}", secrets.token_hex(32)
-    run.create("garage_key", key, lambda: admin(run, "ImportKey", accessKeyId=key, secretAccessKey=secret, name=name))
+    run.create("garage_key", key, lambda: admin(run, "ImportKey", accessKeyId=key, secretAccessKey=secret, name=name),
+               container=settings["container"])
     run.create("bucket", name, lambda: admin(
         run, "CreateBucket", globalAlias=name,
         localAlias={"accessKeyId": key, "alias": name, "allow": {"read": True, "write": True, "owner": True}}),
-        endpoint=settings["endpoint"], region=settings["region"], key=key)
+        container=settings["container"], endpoint=settings["endpoint"], region=settings["region"], key=key)
     return S3(settings["endpoint"], settings["region"], name, key, secret)
 
 

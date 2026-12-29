@@ -208,6 +208,18 @@ def test_the_clean_up_waits_for_postgres(server):
     assert server.things() == server.before
 
 
+def test_the_containers_of_db_and_garage_can_have_other_names(server):
+    for name in ("db", "garage"):
+        (server.root / "containers" / name).rename(server.root / "containers" / f"my-{name}")
+        server.settings[name]["container"] = f"my-{name}"
+    server.settings["backup"]["container"] = "my-db"
+    server.settings["tests"] = ["db", "garage"]
+    server.before = server.things()
+    results = server.run()
+    assert (results["outcome"], results["left_behind"]) == ("finished", {}), server.output
+    assert server.things() == server.before
+
+
 def test_something_else_with_the_same_name_is_left_alone(server):
     """It took the name after the test had gone, for example."""
     server.set("hang", "--client=1")
@@ -217,8 +229,9 @@ def test_something_else_with_the_same_name_is_left_alone(server):
     name = f"loadtest_{test.replace('-', '_')}"
     key = "GK03"
     created = [
-        ["container", f"loadtest-{test}", test, {}], ["db_login", name, test, {}], ["database", name, test, {}], ["garage_key", key, test, {}],
-        ["bucket", f"loadtest-{test}", test, {"endpoint": server.settings["garage"]["endpoint"], "region": "garage", "key": key}]]
+        ["container", f"loadtest-{test}", test, {}], ["db_login", name, test, {"container": "db"}],
+        ["database", name, test, {"container": "db"}], ["garage_key", key, test, {"container": "garage"}],
+        ["bucket", f"loadtest-{test}", test, {"container": "garage", "endpoint": server.settings["garage"]["endpoint"], "region": "garage", "key": key}]]
     server.set("var/lib/homeserver-loadtest/created", "".join(json.dumps(c) + "\n" for c in created))
     server.set(f"containers/loadtest-{test}", "")
     server.set(f"databases/{name}", "app")

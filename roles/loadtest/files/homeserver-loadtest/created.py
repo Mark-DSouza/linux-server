@@ -49,7 +49,7 @@ def ask(*command, stdin=""):
 
 # --- One class for each kind of thing. mark(name) returns the ID of the test that created it, "" if it was
 # something else, or None if it isn't there. remove(name) removes it, whatever still uses it. Both also get the details
-# that were given to create().
+# that were given to create(), such as the container that Postgres or Garage runs in.
 
 class Container:
     @staticmethod
@@ -66,9 +66,9 @@ class Container:
         ask("incus", "delete", "--force", name)
 
 
-def psql(name, statements):
-    """Run SQL as the superuser in the db container. `name` tells our own connections apart."""
-    return ask("incus", "exec", "db", "--", "runuser", "-u", "postgres", "--", "env", f"PGAPPNAME={name}",
+def psql(container, name, statements):
+    """Run SQL as the superuser in Postgres's container. `name` tells our own connections apart."""
+    return ask("incus", "exec", container, "--", "runuser", "-u", "postgres", "--", "env", f"PGAPPNAME={name}",
                "psql", "-XAtq", "-F", " ", "-v", "ON_ERROR_STOP=1", stdin=statements)
 
 
@@ -76,28 +76,28 @@ class Login:
     """A role in Postgres. Its mark is its comment."""
 
     @staticmethod
-    def mark(name):
-        found = psql(name, f"select 'found', shobj_description(oid, 'pg_authid') from pg_roles where rolname = '{name}'").split()
+    def mark(name, container):
+        found = psql(container, name, f"select 'found', shobj_description(oid, 'pg_authid') from pg_roles where rolname = '{name}'").split()
         return " ".join(found[1:]) if found else None
 
     @staticmethod
-    def remove(name):
-        psql(name, f'drop role "{name}"')
+    def remove(name, container):
+        psql(container, name, f'drop role "{name}"')
 
 
 class Database:
     """A database, whose mark is its owner: a login that the same test created, with the same name."""
 
     @staticmethod
-    def mark(name):
+    def mark(name, container):
         # One that is still being created can't be seen yet.
-        psql(f"{name}-clean-up", f"select pg_terminate_backend(pid, 10000) from pg_stat_activity where application_name = '{name}'")
-        found = psql(name, f"select 'found', pg_get_userbyid(datdba) from pg_database where datname = '{name}'").split()
-        return (Login.mark(name) if found[1:] == [name] else "") if found else None
+        psql(container, f"{name}-clean-up", f"select pg_terminate_backend(pid, 10000) from pg_stat_activity where application_name = '{name}'")
+        found = psql(container, name, f"select 'found', pg_get_userbyid(datdba) from pg_database where datname = '{name}'").split()
+        return (Login.mark(name, container) if found[1:] == [name] else "") if found else None
 
     @staticmethod
-    def remove(name):
-        psql(name, f'drop database "{name}" with (force)')
+    def remove(name, container):
+        psql(container, name, f'drop database "{name}" with (force)')
 
 
 class HostFile:
@@ -112,10 +112,10 @@ class HostFile:
         (state.STATE / name).unlink()
 
 
-def garage(endpoint, missing=None, **payload):
+def garage(container, endpoint, missing=None, **payload):
     """Garage's answer from its admin API, or None if it answers with the error `missing`."""
     try:
-        return json.loads(ask("incus", "exec", "garage", "--", "garage", "json-api", endpoint, "-", stdin=json.dumps(payload)))
+        return json.loads(ask("incus", "exec", container, "--", "garage", "json-api", endpoint, "-", stdin=json.dumps(payload)))
     except NotRemovedError as error:
         if missing and missing in str(error):
             return None
@@ -126,41 +126,41 @@ class Key:
     """A key for Garage. Its name in this list is its ID, and its mark is its name in Garage: loadtest-<ID of the test>."""
 
     @staticmethod
-    def info(key_id, **options):
-        return garage("GetKeyInfo", missing="NoSuchAccessKey", id=key_id, **options)
+    def info(container, key_id, **options):
+        return garage(container, "GetKeyInfo", missing="NoSuchAccessKey", id=key_id, **options)
 
     @staticmethod
-    def mark(name):
-        found = Key.info(name)
+    def mark(name, container):
+        found = Key.info(container, name)
         return test_of(found["name"]) if found else None
 
     @staticmethod
-    def remove(name):
+    def remove(name, container):
         # Without its key, nothing would show whose the bucket is.
-        if Key.info(name)["buckets"]:
+        if Key.info(container, name)["buckets"]:
             raise NotRemovedError("its bucket is still there")
-        garage("DeleteKey", id=name)
+        garage(container, "DeleteKey", id=name)
 
 
 class Bucket:
     """A bucket in Garage. Its mark is its key, which gets access when the bucket is created."""
 
     @staticmethod
-    def mark(name, **_):
-        found = garage("GetBucketInfo", missing="NoSuchBucket", globalAlias=name)
+    def mark(name, container, **_):
+        found = garage(container, "GetBucketInfo", missing="NoSuchBucket", globalAlias=name)
         return max([test_of(key["name"]) for key in found["keys"]], default="") if found else None
 
     @staticmethod
-    def remove(name, endpoint, region, key):
+    def remove(name, container, endpoint, region, key):
         # Garage only deletes an empty bucket.
-        bucket = S3(endpoint, region, name, key, Key.info(key, showSecretKey=True)["secretAccessKey"])
+        bucket = S3(endpoint, region, name, key, Key.info(container, key, showSecretKey=True)["secretAccessKey"])
         try:
             while names := bucket.names():
                 _seconds(1)
                 bucket.delete(names)
         except OSError as error:
             raise NotRemovedError(f"its objects can't be deleted: {error}") from error
-        garage("DeleteBucket", id=garage("GetBucketInfo", globalAlias=name)["id"])
+        garage(container, "DeleteBucket", id=garage(container, "GetBucketInfo", globalAlias=name)["id"])
 
 
 def test_of(name):
