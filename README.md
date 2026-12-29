@@ -190,20 +190,21 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 `loadtest.yml` measures what the hardware can do, then puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. Last, it shows how the server behaves with everything busy at once. It's never part of `site.yml`, and the server gets slow while it runs.
 
 ```bash
-ansible-playbook loadtest.yml                  # run all tests: about 75 minutes
+ansible-playbook loadtest.yml                  # run all tests except backup: about 65 minutes
 ansible-playbook loadtest.yml --tags stop      # stop a running test, from another terminal
 ansible-playbook loadtest.yml --tags results   # fetch the results of a test that lost its connection
 ```
 
 The results go to `docs/load-tests/` in this repo, as `<date>-<time>-<tests>.md` for reading and `.json` with everything that was measured. Commit the ones you want to keep.
 
-All tests together take about 75 minutes and write 25 to 40 GB to the disk. These are estimates until the first full run. In parts, for example on different days:
+That run takes about 65 minutes and writes 25 to 35 GB to the disk. The test `backup` isn't part of it, because it makes a real extra backup: it only runs when you ask for it by name. All numbers are estimates until the first full run. In parts, for example on different days:
 
 | `-e loadtest_tests=` | Takes about | Writes about |
 |---|---|---|
 | `containers,cpu,memory,disk,network` | 20 minutes | 6 GB |
 | `garage,db` | 35 minutes | 15 to 25 GB |
-| `combined,backup,wsl` | 25 minutes | 8 to 12 GB |
+| `combined,wsl` | 15 minutes | 6 to 9 GB |
+| `backup`, only by name | 15 minutes | 4 to 6 GB |
 
 - **`containers`:** how many containers that do nothing fit next to the ones that run already, how long each takes to launch and how much memory it takes. Each has the default memory cap. The test ends when the container total has no room for another one. On a server without a container total it stops while the next one could still use its whole cap and leave 768 MiB available (`loadtest_containers_memory_left_mib`), when one took more than 2 minutes to launch, or after 30. So the same settings work with and without guardrails. All of its containers are deleted before the next test.
 - **`cpu`, `memory`, `disk`, `network`:** what the host's hardware can do, one at a time and 30 seconds for each measurement.
@@ -213,13 +214,13 @@ All tests together take about 75 minutes and write 25 to 40 GB to the disk. Thes
 - **`garage`:** uploads, then downloads, of small objects (128 KiB) and of large ones (8 MiB) with `wrk`, on a scratch bucket in the real `garage`. Each step has more connections and works like a step of `db`. The scratch bucket holds about 800 MB, and uploads replace its objects over and over.
 - **`db`:** mixed reads and writes (three to one) with `pgbench`, on a scratch database of about 600 MB in the real `db`. Each step has more clients, takes a minute, and gives the throughput and the response times. The test ends after two steps in a row that did less than 10% more work than the best before them. The results name the resource that ran out there: CPU, disk or memory.
 - **`combined`:** the same load on `db` (4 clients) and `garage` (4 connections, small objects) at the same time, while containers are launched and deleted. The results show it next to each of them alone with the same load, which the test measures first.
-- **`backup`:** that combined load while the nightly backup's own service makes a real backup. The results say whether the backup finished, and how much longer it took than the last one of the same type that copied about as much without load.
+- **`backup`** (only with `-e loadtest_tests=backup`, or in a longer list)**:** that combined load while the nightly backup's own service makes a real backup. The results say whether the backup finished, and how much longer it took than the last one of the same type that copied about as much without load.
   - **It's one extra backup** in the repository, like any other: it can make the oldest differential one expire a day early. The nightly timer isn't touched.
   - **It has the scratch database to copy too** (600 MB, where a night copies a few MB). For a fair comparison, first run `-e loadtest_tests=backup -e loadtest_backup_load=false`. That makes the same backup without load, so it's one more extra backup.
   - **It doesn't start when the nightly backup would be a full one** (Sunday). An extra full backup would make the oldest one expire, and with it about a week in which `db` can be restored to any moment.
   - **After 15 minutes the load stops** and the backup goes on alone (`loadtest_backup_load_minutes`). If the backup fails under load, the results say so, and the test makes it again without load.
   - **If you stop the test, the backup goes on** by itself, as at night.
-- **`wsl`:** what a user gets over the network: the time for a read and for a write in the scratch database with one `psql`, and an upload and a download with the AWS CLI, at most 64 MiB each. The results show them next to the delay and speed of the network alone, measured just before. If a service does about what the network does, the network is the limit and not the service. WSL makes this load, and it ends when the playbook does.
+- **`wsl`:** what a user gets over the network: the time for a read and for a write in the scratch database with one `psql`, and an upload and a download with the AWS CLI, at most 64 MiB each. The results show them next to the delay and speed of the network alone, measured just before. If a service does about what the network does, the network is what holds it back, and not the service. WSL makes this load, and it ends when the playbook does.
 
 Except for `wsl`, the load comes from a temporary container on the server, so the Wi-Fi doesn't count. Choose the tests with, for example, `-e loadtest_tests=garage,db`. The other settings are in `roles/loadtest/defaults/main.yml`, for example `-e loadtest_step_seconds=120`.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load tests of a few seconds on a throwaway server with garage and db. They show
 # that loadtest.yml works and cleans up, and nothing about speed.
-# - A normal run of all tests leaves results in WSL.
+# - A normal run of all tests, with `backup`, leaves results in WSL.
 # - A run that is stopped while it puts load on db, or on garage, ends with the
 #   results so far. So does one that is stopped during a backup with everything under
 #   load. The backup goes on, and the repository stays healthy.
@@ -90,7 +90,8 @@ echo "--- A normal run of all tests"
 # container total, and a third doesn't.
 total=$(~/.local/bin/incus project get homeserver:default limits.memory)
 cap=$(((${total%MiB} - 512 - 256 - 256) / 2 - 64))
-load_test normal -e "loadtest_containers_memory=${cap}MiB" || fail "The load test failed"
+load_test normal -e loadtest_tests=containers,cpu,memory,disk,network,garage,db,combined,backup,wsl \
+  -e "loadtest_containers_memory=${cap}MiB" || fail "The load test failed"
 nothing_left "a normal run"
 expect "it finished" finished "$(result normal .outcome)"
 expect "both steps did work on db and took time" "1 true true true

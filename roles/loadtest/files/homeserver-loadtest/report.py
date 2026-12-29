@@ -52,7 +52,7 @@ def ramp(result):
     point = result["saturation"]
     amount = f"{point['load']} {result['load']}, {point['throughput']:g} {result['work']}"
     if point["reached"]:
-        what = " and ".join(point["ran_out"]) or "nothing on the server itself, so look for a limit in the service"
+        what = " and ".join(point["ran_out"]) or "nothing on the server itself, so look for the cause in the service"
         yield f"- **Saturation point:** {amount}. More {result['load']} added no more work."
         yield f"- **Ran out:** {what}"
     else:
