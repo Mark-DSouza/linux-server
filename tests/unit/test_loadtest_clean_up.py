@@ -116,3 +116,20 @@ def test_after_a_restart_of_the_server_stop_and_start_both_clean_up(server):
         assert server.things() == server.before
         assert "it was cut off, for example because the server restarted" in server.results()["why"]
         shutil.rmtree(server.root / "var/lib/homeserver-loadtest")
+
+
+def test_what_is_to_be_kept_survives_the_end_but_not_a_stop(server):
+    """For the write check of an attack session, which compares after the end."""
+    test = "20261228t180000-ab12"
+    names = {who: f"loadtest_20261228t180000_ab12_{who}" for who in ("check", "other")}
+    created = [["db_login", names["check"], test, True], ["db_login", names["other"], test, False]]
+    (server.root / "var/lib/homeserver-loadtest").mkdir(parents=True)
+    server.set("var/lib/homeserver-loadtest/created", "".join(json.dumps(c) + "\n" for c in created))
+    for name in names.values():
+        server.set(f"logins/{name}", test)
+    ended = server.call("end")
+    assert ended.returncode == 0, ended.stdout
+    assert set(server.things()) - set(server.before) == {f"logins/{names['check']}"}
+    stopped = server.call("stop")
+    assert stopped.returncode == 0, stopped.stdout
+    assert server.things() == server.before

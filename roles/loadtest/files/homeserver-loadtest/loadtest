@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -B
-"""loadtest start | stop | run | clean-up   (managed by Ansible, roles/loadtest)
+"""loadtest start | stop | end | run | clean-up   (managed by Ansible, roles/loadtest)
 
 Runs a load test on the server, as root, in a systemd unit of its own, so that the test
 and its clean-up don't depend on the connection to WSL.
@@ -10,6 +10,7 @@ clean-up  what systemd runs after `run`, however it ended: removes what the test
           writes the results file.
 stop      stops a running test and waits for its clean-up. It also removes what an earlier test
           left behind, for example because the server restarted. `start` does that too.
+end       the same, but keeps what an attack session still has to look at (roles/attack).
 """
 
 import importlib
@@ -150,13 +151,13 @@ def how_it_ended(result):
 def after_run():
     if "SERVICE_RESULT" not in os.environ:
         sys.exit("Only systemd runs this, after a test. To clean up by hand: loadtest stop")
-    return clean_up()
+    return clean_up(keep=True)
 
 
-def clean_up():
-    """Remove what a test created, and finish its results file. Whether nothing is left."""
+def clean_up(keep=False):
+    """Remove what a test created, and finish its results file. Whether nothing is left, except what is to be kept."""
     with state.lock():
-        left = created.remove_all()
+        left = created.remove_all(keep)
         for what, why in left.items():
             print(f"NOT removed: {what}: {why}")
         found = state.load()
@@ -170,20 +171,20 @@ def clean_up():
         return not left
 
 
-def stop():
+def stop(keep=False):
     running = unit_is_active()
     if running:
         # Returns after the clean-up. If it has just ended by itself, there is nothing to stop.
         subprocess.run(["systemctl", "stop", UNIT], stdin=subprocess.DEVNULL, check=False)
         if unit_is_active():
             sys.exit("The load test did not stop. See: systemctl status homeserver-loadtest")
-    clean = clean_up()
+    clean = clean_up(keep)
     if clean:
         print(f"{'The load test was stopped' if running else 'No load test was running'}. Nothing that the load tests created is left.")
     return clean
 
 
-COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop}
+COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop, "end": lambda: stop(keep=True)}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:

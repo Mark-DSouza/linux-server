@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# ./during <command>...
+# Run a command for as long as the session lasts. When it is over, the command and
+# everything that it started are killed. Several at once are fine: ./during ... &
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+over() { [ -e "$here/over" ] || [ "$(date +%s)" -ge "$(cat "$here/until")" ]; }
+if over; then
+  echo "The session is over." >&2
+  exit 1
+fi
+# A process group of its own, with a low priority on this machine.
+setsid nice -n 10 "$@" &
+command=$!
+trap 'kill -KILL -- "-$command" 2>/dev/null || true' EXIT
+while kill -0 "$command" 2>/dev/null; do
+  if over; then
+    echo "The session is over: stopped $1" >&2
+    exit 1
+  fi
+  sleep 0.5
+done
+wait "$command"

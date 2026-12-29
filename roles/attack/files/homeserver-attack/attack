@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""attack run | stop <sessions> <server> <seconds> | verdict <session>   (roles/attack)
+
+Runs in WSL, as the user, and needs only Python, ssh and curl, and the clients that the other
+roles have installed there.
+
+run       reads the settings (JSON) from stdin. The server's part of the attack has to run already.
+          Hands the logins to the attacker, measures until the attack is over and the server has
+          recovered, cleans up and judges. Exits with 0 for a pass, 1 for a fail, 2 for undecided,
+          3 if something is left on the server, and 4 if there was no session.
+stop      ends the session, also one that was cut off, and removes what it created. Gives up on a
+          server that can't be reached for so many seconds, and says so.
+verdict   judges the records of a session again.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import session
+import verdict
+
+EXIT = {"pass": 0, "fail": 1, "undecided": 2}
+
+
+def main(command=None, *arguments):
+    if command == "run" and not arguments:
+        judged, clean = session.run(json.load(sys.stdin))
+        return EXIT[judged] if clean else 3
+    if command == "stop" and len(arguments) == 3:
+        return 0 if session.stop(Path(arguments[0]).expanduser(), arguments[1], int(arguments[2])) else 3
+    if command == "verdict" and len(arguments) == 1:
+        return EXIT[verdict.write(Path(arguments[0]))["verdict"]]
+    return __doc__
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (session.SessionError, session.NoAnswerError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(4)

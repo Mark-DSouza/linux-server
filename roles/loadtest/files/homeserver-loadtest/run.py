@@ -151,9 +151,12 @@ class Run:
         self.guard.check()
         return output
 
-    def create(self, kind, name, make):
-        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS."""
-        created.create(kind, name, self.id, make)
+    def create(self, kind, name, make, keep=False):
+        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS.
+
+        With `keep` it's gone only after `loadtest stop`, or when the next test starts.
+        """
+        created.create(kind, name, self.id, make, keep)
 
     def load_container(self, install):
         """Launch a temporary container and run the shell script `install` in it. Its name."""
