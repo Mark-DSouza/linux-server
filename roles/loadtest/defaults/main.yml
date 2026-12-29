@@ -3,8 +3,9 @@
 
 # Which tests to run, in this order. Each is a file in files/homeserver-loadtest/tests.
 # containers goes first, because the container that makes the load for the others
-# would take the room of one.
-loadtest_tests: [containers, cpu, memory, disk, network, garage, db, combined, backup, wsl]
+# would take the room of one. `backup` isn't here: it makes a real extra backup, so it
+# only runs when it's asked for by name.
+loadtest_tests: [containers, cpu, memory, disk, network, garage, db, combined, wsl]
 
 # How long each measurement of the host takes: the tests cpu, memory, disk and
 # network, and the parts of wsl. Below 50, because WSL doesn't log in while it measures the network in

@@ -115,8 +115,8 @@ def start():
         "KillMode": "mixed",
         # When the server shuts down, Incus stays until the clean-up is done.
         "After": "incus.service",
-        # For the clean-up, which waits for Incus and Postgres if it has to.
-        "TimeoutStopSec": "15min",
+        # For the clean-up, which waits for Incus and Postgres if it has to: longer than it goes on by itself.
+        "TimeoutStopSec": f"{created.PATIENCE + 300:.0f}s",
         # Only in case `run` hangs: it keeps to max_minutes itself.
         "RuntimeMaxSec": f"{settings['max_minutes'] + 5}min",
         "OOMScoreAdjust": "-900",
@@ -170,18 +170,25 @@ def clean_up():
     with state.lock():
         # Nobody waits for an answer any more.
         state.WSL_WANTED.unlink(missing_ok=True)
+        found = state.load()
+        if found:
+            settings, results = found
+            if results["outcome"] == "running":
+                results |= {"ended": state.now()} | how_it_ended(os.environ.get("SERVICE_RESULT"))
+                state.save(settings, results)
+            # In case this is cut off too.
+            write_results(results, dict.fromkeys(created.listed(), "the clean-up was cut off, so this may still be there"))
         left = created.remove_all()
         for what, why in left.items():
             print(f"NOT removed: {what}: {why}")
-        found = state.load()
         if found:
-            _, results = found
-            if results["outcome"] == "running":
-                results |= {"ended": state.now()} | how_it_ended(os.environ.get("SERVICE_RESULT"))
-            results |= {"left_behind": left, "written_in_total": state.written()}
-            print(f"Results: {report.write(results, state.RESULTS)}")
+            print(f"Results: {write_results(results, left)}")
             state.forget()
         return not left
+
+
+def write_results(results, left):
+    return report.write(results | {"left_behind": left, "written_in_total": state.written()}, state.RESULTS)
 
 
 def stop():

@@ -5,6 +5,7 @@ and only something with that mark is ever removed.
 """
 
 import json
+import math
 import os
 import subprocess
 import time
@@ -13,19 +14,34 @@ import state
 from s3 import S3
 
 MARK = "user.loadtest"
-# How long the clean-up keeps trying, in seconds: Postgres may be restarting.
-PATIENCE = float(os.environ.get("LOADTEST_PATIENCE", "300"))
+# How long a whole clean-up keeps trying, in seconds: Postgres may be restarting. systemd ends it later than this
+# (TimeoutStopSec in `loadtest`), so that there is time to write the results.
+PATIENCE = float(os.environ.get("LOADTEST_PATIENCE", "600"))
+# When the attempt to remove something has to end.
+_deadline = math.inf
 
 
 class NotRemovedError(Exception):
     pass
 
 
+class NoTimeError(NotRemovedError):
+    pass
+
+
+def _seconds(most):
+    """How long something may take now, at most so many seconds."""
+    left = min(most, _deadline - time.monotonic())
+    if left <= 0:
+        raise NoTimeError("there was no time left")
+    return left
+
+
 def ask(*command, stdin=""):
     try:
-        done = subprocess.run(command, input=stdin, capture_output=True, text=True, check=False, timeout=120)
+        done = subprocess.run(command, input=stdin, capture_output=True, text=True, check=False, timeout=_seconds(120))
     except subprocess.TimeoutExpired as error:
-        raise NotRemovedError(f"{command[0]} {command[1]} takes more than {error.timeout:.0f} s") from error
+        raise NoTimeError(f"{command[0]} {command[1]} takes more than {error.timeout:.0f} s") from error
     if done.returncode:
         raise NotRemovedError(done.stderr.strip()[-500:] or f"{' '.join(command)} failed")
     return done.stdout
@@ -33,7 +49,7 @@ def ask(*command, stdin=""):
 
 # --- One class for each kind of thing. mark(name) returns the ID of the test that created it, "" if it was
 # something else, or None if it isn't there. remove(name) removes it, whatever still uses it. Both also get the details
-# that were given to create().
+# that were given to create(), such as the container that Postgres or Garage runs in.
 
 class Container:
     @staticmethod
@@ -50,9 +66,9 @@ class Container:
         ask("incus", "delete", "--force", name)
 
 
-def psql(name, statements):
-    """Run SQL as the superuser in the db container. `name` tells our own connections apart."""
-    return ask("incus", "exec", "db", "--", "runuser", "-u", "postgres", "--", "env", f"PGAPPNAME={name}",
+def psql(container, name, statements):
+    """Run SQL as the superuser in Postgres's container. `name` tells our own connections apart."""
+    return ask("incus", "exec", container, "--", "runuser", "-u", "postgres", "--", "env", f"PGAPPNAME={name}",
                "psql", "-XAtq", "-F", " ", "-v", "ON_ERROR_STOP=1", stdin=statements)
 
 
@@ -60,28 +76,28 @@ class Login:
     """A role in Postgres. Its mark is its comment."""
 
     @staticmethod
-    def mark(name):
-        found = psql(name, f"select 'found', shobj_description(oid, 'pg_authid') from pg_roles where rolname = '{name}'").split()
+    def mark(name, container):
+        found = psql(container, name, f"select 'found', shobj_description(oid, 'pg_authid') from pg_roles where rolname = '{name}'").split()
         return " ".join(found[1:]) if found else None
 
     @staticmethod
-    def remove(name):
-        psql(name, f'drop role "{name}"')
+    def remove(name, container):
+        psql(container, name, f'drop role "{name}"')
 
 
 class Database:
     """A database, whose mark is its owner: a login that the same test created, with the same name."""
 
     @staticmethod
-    def mark(name):
+    def mark(name, container):
         # One that is still being created can't be seen yet.
-        psql(f"{name}-clean-up", f"select pg_terminate_backend(pid, 10000) from pg_stat_activity where application_name = '{name}'")
-        found = psql(name, f"select 'found', pg_get_userbyid(datdba) from pg_database where datname = '{name}'").split()
-        return (Login.mark(name) if found[1:] == [name] else "") if found else None
+        psql(container, f"{name}-clean-up", f"select pg_terminate_backend(pid, 10000) from pg_stat_activity where application_name = '{name}'")
+        found = psql(container, name, f"select 'found', pg_get_userbyid(datdba) from pg_database where datname = '{name}'").split()
+        return (Login.mark(name, container) if found[1:] == [name] else "") if found else None
 
     @staticmethod
-    def remove(name):
-        psql(name, f'drop database "{name}" with (force)')
+    def remove(name, container):
+        psql(container, name, f'drop database "{name}" with (force)')
 
 
 class HostFile:
@@ -96,10 +112,10 @@ class HostFile:
         (state.STATE / name).unlink()
 
 
-def garage(endpoint, missing=None, **payload):
+def garage(container, endpoint, missing=None, **payload):
     """Garage's answer from its admin API, or None if it answers with the error `missing`."""
     try:
-        return json.loads(ask("incus", "exec", "garage", "--", "garage", "json-api", endpoint, "-", stdin=json.dumps(payload)))
+        return json.loads(ask("incus", "exec", container, "--", "garage", "json-api", endpoint, "-", stdin=json.dumps(payload)))
     except NotRemovedError as error:
         if missing and missing in str(error):
             return None
@@ -110,40 +126,41 @@ class Key:
     """A key for Garage. Its name in this list is its ID, and its mark is its name in Garage: loadtest-<ID of the test>."""
 
     @staticmethod
-    def info(key_id, **options):
-        return garage("GetKeyInfo", missing="NoSuchAccessKey", id=key_id, **options)
+    def info(container, key_id, **options):
+        return garage(container, "GetKeyInfo", missing="NoSuchAccessKey", id=key_id, **options)
 
     @staticmethod
-    def mark(name):
-        found = Key.info(name)
+    def mark(name, container):
+        found = Key.info(container, name)
         return test_of(found["name"]) if found else None
 
     @staticmethod
-    def remove(name):
+    def remove(name, container):
         # Without its key, nothing would show whose the bucket is.
-        if Key.info(name)["buckets"]:
+        if Key.info(container, name)["buckets"]:
             raise NotRemovedError("its bucket is still there")
-        garage("DeleteKey", id=name)
+        garage(container, "DeleteKey", id=name)
 
 
 class Bucket:
     """A bucket in Garage. Its mark is its key, which gets access when the bucket is created."""
 
     @staticmethod
-    def mark(name, **_):
-        found = garage("GetBucketInfo", missing="NoSuchBucket", globalAlias=name)
+    def mark(name, container, **_):
+        found = garage(container, "GetBucketInfo", missing="NoSuchBucket", globalAlias=name)
         return max([test_of(key["name"]) for key in found["keys"]], default="") if found else None
 
     @staticmethod
-    def remove(name, endpoint, region, key):
+    def remove(name, container, endpoint, region, key):
         # Garage only deletes an empty bucket.
-        bucket = S3(endpoint, region, name, key, Key.info(key, showSecretKey=True)["secretAccessKey"])
+        bucket = S3(endpoint, region, name, key, Key.info(container, key, showSecretKey=True)["secretAccessKey"])
         try:
             while names := bucket.names():
+                _seconds(1)
                 bucket.delete(names)
         except OSError as error:
             raise NotRemovedError(f"its objects can't be deleted: {error}") from error
-        garage("DeleteBucket", id=garage("GetBucketInfo", globalAlias=name)["id"])
+        garage(container, "DeleteBucket", id=garage(container, "GetBucketInfo", globalAlias=name)["id"])
 
 
 def test_of(name):
@@ -170,51 +187,78 @@ def create(kind, name, test, make, **details):
 
 
 def _remove(kind, name, test, details):
-    until = time.monotonic() + PATIENCE
-    while True:
-        try:
-            mark = KINDS[kind].mark(name, **details)
-            if mark == test:
-                KINDS[kind].remove(name, **details)
-                print(f"Removed the {kind} {name}")
-            elif mark is not None:
-                print(f"Left the {kind} {name} alone: this test didn't create it")
-            return
-        except NotRemovedError:
-            if time.monotonic() > until:
-                raise
-            time.sleep(PATIENCE / 100)
+    mark = KINDS[kind].mark(name, **details)
+    if mark == test:
+        KINDS[kind].remove(name, **details)
+        print(f"Removed the {kind} {name}")
+    elif mark is not None:
+        print(f"Left the {kind} {name} alone: this test didn't create it")
+
+
+def _remove_each(lines):
+    """Remove what these lines of the list say, in this order. What fails is tried again after the others, until the
+    time is up. Returns the lines of what is left, each with why."""
+    global _deadline
+    left = dict.fromkeys(lines, "")
+    end = time.monotonic() + PATIENCE
+    try:
+        while True:
+            for number, line in enumerate(list(left)):
+                # One that hangs only gets its share of the time, so that each of the others gets a turn.
+                now = time.monotonic()
+                _deadline = now + (end - now) / (len(left) - number)
+                try:
+                    _remove(*json.loads(line))
+                    left[line] = None
+                except NoTimeError as error:
+                    # An earlier attempt may know more.
+                    left[line] = left[line] or str(error)
+                except NotRemovedError as error:
+                    left[line] = str(error)
+                except Exception as error:  # noqa: BLE001 - whatever it is, it mustn't stop the rest
+                    left[line] = f"{type(error).__name__}: {error}"
+            left = {line: why for line, why in left.items() if why is not None}
+            if not left or time.monotonic() + PATIENCE / 200 >= end:
+                return left
+            time.sleep(PATIENCE / 200)
+    finally:
+        _deadline = math.inf
 
 
 def _lines():
-    return state.CREATED.read_text().splitlines() if state.CREATED.exists() else []
+    text = state.CREATED.read_text() if state.CREATED.exists() else ""
+    # Without its end, the last one was cut off while it was written: before anything was created.
+    return text[:text.rfind("\n") + 1].splitlines()
 
 
 def _keep(lines):
     state.replace(state.CREATED, "".join(f"{line}\n" for line in lines))
 
 
+def _what(line):
+    kind, name, *_ = json.loads(line)
+    return f"{kind} {name}"
+
+
+def listed():
+    """Everything on the list, as remove_all names it."""
+    return [_what(line) for line in _lines()]
+
+
 def remove(kind, name):
     """Remove one thing on the list, while the test goes on."""
     lines = _lines()
     [line] = [line for line in lines if json.loads(line)[:2] == [kind, name]]
-    _remove(*json.loads(line))
+    if left := _remove_each([line]):
+        raise NotRemovedError(left[line])
     _keep(other for other in lines if other != line)
 
 
 def remove_all():
     """Remove everything on the list: first the containers, which use the rest, then the newest first. What could not be removed stays on it, and is returned with why."""
     lines = _lines()
-    left = {}
-    kept = set()
     newest_first = lines[::-1]
-    for line in sorted(newest_first, key=lambda line: json.loads(line)[0] != "container"):
-        kind, name, test, details = json.loads(line)
-        try:
-            _remove(kind, name, test, details)
-        except NotRemovedError as error:
-            left[f"{kind} {name}"] = str(error)
-            kept.add(line)
-    if lines:
-        _keep(line for line in lines if line in kept)
-    return left
+    left = _remove_each(sorted(newest_first, key=lambda line: json.loads(line)[0] != "container"))
+    if state.CREATED.exists():
+        _keep(line for line in lines if line in left)
+    return {_what(line): why for line, why in left.items()}

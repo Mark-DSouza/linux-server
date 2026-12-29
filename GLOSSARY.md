@@ -20,6 +20,10 @@ _Avoid_: Limit, safeguard, protection
 The share of memory, CPU and disk time that containers can't take, kept for the kernel, SSH, Tailscale and Incus.
 _Avoid_: Headroom, overhead, buffer
 
+**Container total**:
+The memory that all containers together may have, which is what the host reserve leaves. Their memory caps have to fit in it.
+_Avoid_: Limit, quota, memory budget
+
 ## Monitoring
 
 **Health line**:

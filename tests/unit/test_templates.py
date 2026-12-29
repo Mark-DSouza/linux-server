@@ -363,7 +363,7 @@ def test_health_check_settings(rendered):
     assert json.loads(rendered.read_text()) == {
         "disk_percent": 85,
         "valid_minutes": 15,
-        "containers": ["garage", "db"],
+        "containers": [{"name": "garage", "service": "garage.service"}, {"name": "db", "service": "postgresql@*.service"}],
         "backup": {"container": "db", "unit": "pgbackrest-backup.service", "stanza": "main", "max_age_hours": 26},
     }
 

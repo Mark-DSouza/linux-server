@@ -4,6 +4,8 @@ import json
 import re
 import shutil
 import signal
+import subprocess
+import time
 
 import pytest
 from loadtest_server import Server, together
@@ -75,6 +77,7 @@ def test_a_container_that_incus_is_still_creating_is_removed(server):
 def test_what_can_not_be_removed_is_reported_and_removed_later(server):
     server.set("hang", "--client=1")
     server.set("no-drop")
+    server.patience = 3
     results = server.run(signal.SIGTERM)
     assert server.cleaned_up.returncode == 1
     [database, login] = sorted(results["left_behind"])
@@ -99,6 +102,7 @@ def test_the_key_stays_as_long_as_its_bucket(server):
     server.settings["tests"] = ["db", "garage"]
     server.set("hang", "--connections=2")
     server.set("no-drop")
+    server.patience = 3
     [bucket, _, _, key] = sorted(server.run(signal.SIGTERM)["left_behind"].items())
     assert bucket[0].startswith("bucket loadtest-2")
     assert "BucketNotEmpty" in bucket[1]
@@ -106,6 +110,84 @@ def test_the_key_stays_as_long_as_its_bucket(server):
     server.clear("no-drop")
     assert server.call("stop").returncode == 0
     assert server.things() == server.before
+
+
+def test_garage_dies_in_the_middle_of_an_answer(server):
+    server.settings["tests"] = ["garage"]
+    server.set("hang", "--connections=2")
+    server.set("cut-off", "2")
+    results = server.run(signal.SIGTERM)
+    assert (server.cleaned_up.returncode, results["left_behind"]) == (0, {}), server.output
+    assert server.things() == server.before
+
+
+def test_what_goes_wrong_with_one_thing_does_not_stop_the_rest(server):
+    server.settings["tests"] = ["garage", "db"]
+    server.set("hang", "--client=1")
+    server.set("cut-off", "1000000")
+    server.patience = 3
+    results = server.run(signal.SIGTERM)
+    assert results["outcome"] == "stopped"
+    [bucket, key] = sorted(results["left_behind"])
+    assert (bucket.split()[0], key.split()[0]) == ("bucket", "garage_key")
+    assert "IncompleteRead" in results["left_behind"][bucket]
+    assert {path.partition("/")[0] for path in set(server.things()) - set(server.before)} == {"buckets", "keys", "objects"}
+
+
+def test_the_clean_up_has_one_limit_for_everything(server):
+    """systemd ends one that takes too long. Here Postgres doesn't answer at all."""
+    server.settings["tests"] = ["garage", "db"]
+    server.set("hang", "--client=1")
+    server.patience = 6
+    server.begin(until_it_hangs=True)
+    systemd = (server.root / "systemd-run-calls").read_text()
+    assert float(re.search(r"^--property=TimeoutStopSec=(\d+)s$", systemd, re.MULTILINE)[1]) >= server.patience + 180
+    server.finish(signal.SIGTERM, clean_up=False)
+    server.set("hang", "psql")
+    started = time.monotonic()
+    assert server.call("clean-up", SERVICE_RESULT="success").returncode == 1
+    assert time.monotonic() - started < 2 * server.patience
+    left = server.results()["left_behind"]
+    assert sorted(what.split()[0] for what in left) == ["database", "db_login"]
+    assert all("takes more than" in why for why in left.values()), left
+    # Each of the others got its turn.
+    assert {path.partition("/")[0] for path in set(server.things()) - set(server.before)} == {"databases", "logins"}
+
+
+def test_a_clean_up_that_is_cut_off_has_written_the_results(server):
+    server.set("hang", "--client=1")
+    server.begin(until_it_hangs=True)
+    server.finish(signal.SIGKILL, clean_up=False)
+    server.set("hang", "psql")
+    with subprocess.Popen(**server.command("clean-up", SERVICE_RESULT="signal"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as clean_up:
+        while not (server.root / "hanging").exists():
+            assert clean_up.poll() is None
+            time.sleep(0.02)
+        clean_up.kill()
+    results = server.results()
+    why = "it ended without saying why (systemd: signal)"
+    assert (results["outcome"], results["why"]) == ("failed", why)
+    assert sorted(what.split()[0] for what in results["left_behind"]) == ["container", "database", "db_login"]
+    assert "**NOT removed:** container loadtest-" in server.report
+
+    server.clear("hang")
+    assert server.call("stop").returncode == 0
+    assert server.things() == server.before
+    results = server.results()
+    assert (results["why"], results["left_behind"]) == (why, {})
+
+
+def test_a_line_that_was_never_finished_does_not_stop_the_clean_up(server):
+    """The server went down while it was written, so before the thing was created."""
+    server.set("hang", "--client=1")
+    server.begin(until_it_hangs=True)
+    server.finish(signal.SIGKILL, clean_up=False)
+    created = server.root / "var/lib/homeserver-loadtest/created"
+    created.write_text(created.read_text() + '["garage_key", "GK')
+    assert server.call("stop").returncode == 0
+    assert server.things() == server.before
+    assert server.results()["left_behind"] == {}
+    assert created.read_text() == ""
 
 
 def test_the_load_stops_before_anything_is_removed(server):
@@ -126,6 +208,18 @@ def test_the_clean_up_waits_for_postgres(server):
     assert server.things() == server.before
 
 
+def test_the_containers_of_db_and_garage_can_have_other_names(server):
+    for name in ("db", "garage"):
+        (server.root / "containers" / name).rename(server.root / "containers" / f"my-{name}")
+        server.settings[name]["container"] = f"my-{name}"
+    server.settings["backup"]["container"] = "my-db"
+    server.settings["tests"] = ["db", "garage"]
+    server.before = server.things()
+    results = server.run()
+    assert (results["outcome"], results["left_behind"]) == ("finished", {}), server.output
+    assert server.things() == server.before
+
+
 def test_something_else_with_the_same_name_is_left_alone(server):
     """It took the name after the test had gone, for example."""
     server.set("hang", "--client=1")
@@ -135,8 +229,9 @@ def test_something_else_with_the_same_name_is_left_alone(server):
     name = f"loadtest_{test.replace('-', '_')}"
     key = "GK03"
     created = [
-        ["container", f"loadtest-{test}", test, {}], ["db_login", name, test, {}], ["database", name, test, {}], ["garage_key", key, test, {}],
-        ["bucket", f"loadtest-{test}", test, {"endpoint": server.settings["garage"]["endpoint"], "region": "garage", "key": key}]]
+        ["container", f"loadtest-{test}", test, {}], ["db_login", name, test, {"container": "db"}],
+        ["database", name, test, {"container": "db"}], ["garage_key", key, test, {"container": "garage"}],
+        ["bucket", f"loadtest-{test}", test, {"container": "garage", "endpoint": server.settings["garage"]["endpoint"], "region": "garage", "key": key}]]
     server.set("var/lib/homeserver-loadtest/created", "".join(json.dumps(c) + "\n" for c in created))
     server.set(f"containers/loadtest-{test}", "")
     server.set(f"databases/{name}", "app")

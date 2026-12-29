@@ -7,7 +7,9 @@ import signal
 import time
 
 import pytest
-from loadtest_server import Server, at_the_same_time
+import yaml
+from loadtest_server import PROGRAM, Server, at_the_same_time
+from render import REPO
 
 
 @pytest.fixture
@@ -33,6 +35,13 @@ def with_backups(server):
     server.set("backups", backups(*before))
     server.set("backups-after", backups(*before, ("diff", int(time.time()), 300, 600)))
     return server
+
+
+def test_only_a_run_that_asks_for_it_makes_a_backup():
+    """An extra backup can make the oldest differential one expire early."""
+    default = yaml.safe_load((REPO / "roles/loadtest/defaults/main.yml").read_text())["loadtest_tests"]
+    every = {path.stem for path in (PROGRAM / "tests").glob("*.py")}
+    assert every - set(default) == {"backup"}
 
 
 def test_a_backup_during_the_combined_load(with_backups):

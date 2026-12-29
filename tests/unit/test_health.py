@@ -90,13 +90,59 @@ def test_a_failed_service_in_a_container_is_reported(server, container):
 
 
 def test_a_service_that_keeps_failing_is_reported_before_systemd_gives_up(server):
-    server.fail("db", "postgresql@18-main.service", server.now - 5, sub="auto-restart", result="protocol")
+    server.main("db", "activating", "auto-restart", result="protocol", since=server.now - 5)
     assert server.problems() == [
         f"db: postgresql@18-main.service has failed, and systemd is about to start it again, since {clock(server.now - 5)}"]
 
 
 def test_a_service_that_starts_again_after_a_normal_end_is_no_problem(server):
     server.fail("host", "serial-getty@ttyS0.service", server.now - 5, sub="auto-restart", result="success")
+    assert server.problems() == []
+
+
+@pytest.mark.parametrize(("container", "service"), [("db", "postgresql@18-main.service"), ("garage", "garage.service")])
+def test_a_main_service_that_was_stopped_is_reported_until_it_runs(server, container, service):
+    """By hand, or because it ended without an error. systemd calls neither a failure."""
+    stopped = server.now - HOUR
+    server.main(container, "inactive", "dead", since=stopped)
+    assert server.problems() == [f"{container}: {service} isn't running, since {clock(stopped)}"]
+    server.main(container)
+    assert server.problems() == []
+
+
+def test_a_main_service_that_is_not_there_is_reported(server):
+    for container in ("db", "garage"):
+        server.write(f"{container}/main", "")
+    assert without_time(server.problems()) == ["db: there is no postgresql@*.service", "garage: garage.service isn't running"]
+
+
+def test_a_main_service_that_failed_is_reported_once(server):
+    server.main("garage", "failed", "failed", result="exit-code", since=server.now - HOUR)
+    server.main("db", "activating", "auto-restart", result="protocol", since=server.now - 5)
+    assert without_time(server.problems()) == [
+        "db: postgresql@18-main.service has failed, and systemd is about to start it again", "garage: garage.service has failed"]
+
+
+@pytest.mark.parametrize(("state", "sub", "job"), [
+    ("inactive", "dead", "17"), ("activating", "start", "17"), ("deactivating", "stop-sigterm", "17"), ("activating", "auto-restart", "")])
+def test_a_main_service_that_is_just_starting_is_waited_for(server, state, sub, job):
+    """After a boot or during a restart."""
+    server.configure(start_seconds=20)
+    server.main("db", state, sub, job=job, since=server.now - 1)
+    server.main("db", then=True)
+    assert server.problems() == []
+
+
+@pytest.mark.parametrize(("state", "sub", "job", "what"), [
+    ("inactive", "dead", "17", "is starting"), ("activating", "start", "17", "is starting"), ("deactivating", "stop-sigterm", "", "is stopping")])
+def test_a_main_service_that_takes_long_to_start_or_stop_is_reported(server, state, sub, job, what):
+    """Postgres may take minutes to recover, and until then nobody can use it."""
+    server.main("db", state, sub, job=job, since=server.now - 60)
+    assert server.problems() == [f"db: postgresql@18-main.service {what}, since {clock(server.now - 60)}"]
+
+
+def test_a_reload_is_no_problem(server):
+    server.main("db", "reloading", "reload", job="17")
     assert server.problems() == []
 
 
