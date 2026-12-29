@@ -16,9 +16,12 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install \
   kdump-tools packagekit rsyslog software-properties-common upower >/dev/null
 sudo update-grub
 sudo grep -q crashkernel= /boot/grub/grub.cfg || fail "No memory is reserved for crash dumps, so this test proves nothing"
-# A journal in memory only.
+# A journal in memory only. The runner keeps it on disk. The role's own drop-in
+# comes after this one, so it wins.
 on_disk() { sudo test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"; }
-sudo rm -r /var/log/journal
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\n' | sudo tee /etc/systemd/journald.conf.d/10-test.conf >/dev/null
+sudo rm -rf /var/log/journal
 sudo systemctl restart systemd-journald
 if on_disk; then fail "The journal is on disk already, so this test proves nothing"; fi
 installed() {
