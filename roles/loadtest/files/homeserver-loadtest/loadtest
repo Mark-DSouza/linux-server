@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -B
-"""loadtest start | stop | end | run | clean-up   (managed by Ansible, roles/loadtest)
+"""loadtest start | stop | run | clean-up   (managed by Ansible, roles/loadtest)
 
 Runs a load test on the server, as root, in a systemd unit of its own, so that the test
 and its clean-up don't depend on the connection to WSL.
@@ -10,7 +10,6 @@ clean-up  what systemd runs after `run`, however it ended: removes what the test
           writes the results file.
 stop      stops a running test and waits for its clean-up. It also removes what an earlier test
           left behind, for example because the server restarted. `start` does that too.
-end       the same, but keeps what an attack session still has to look at (roles/attack).
 """
 
 import importlib
@@ -45,6 +44,9 @@ def unit_is_active():
     return asked.stdout.strip() not in ("inactive", "failed", "unknown")
 
 
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
 def minutes(clock):
     hours, _, rest = clock.partition(":")
     return int(hours) * 60 + int(rest[:2])
@@ -57,12 +59,19 @@ def refuse_near_the_backup(settings):
     if output(*db, "systemctl", "show", "--property=ActiveState", "--value", backup["service"]) not in ("inactive", "failed"):
         sys.exit("A backup is running. Try again when it has finished, or add -e loadtest_during_backup=true.")
     # In the container's own time zone, as its timer has it.
-    now = minutes(output(*db, "date", "+%H:%M"))
+    clock, today = output(*db, "env", "LC_ALL=C", "date", "+%H:%M %a").split()
+    now = minutes(clock)
     until_backup = (minutes(backup["time"]) - now) % (24 * 60)
     since_backup = (now - minutes(backup["time"])) % (24 * 60)
     if until_backup <= settings["max_minutes"] or since_backup < backup["minutes"]:
         sys.exit(f"Too close to the nightly backup at {backup['time']}: a test can take {settings['max_minutes']} minutes, and the "
                  f"backup gets {backup['minutes']}. Try again later, or add -e loadtest_during_backup=true.")
+    # The backup's service makes a full one on this day. Another one would make the oldest full backup expire.
+    tomorrow = DAYS[(DAYS.index(today) + 1) % 7]
+    if "backup" in settings["tests"] and backup["full_day"] in (today, tomorrow if now + settings["max_minutes"] >= 24 * 60 else today):
+        sys.exit(f"The nightly backup is a full one on {backup['full_day']}, and the test 'backup' would make another. The oldest full backup "
+                 "would expire, and with it about a week in which db can be restored to any moment. Try again on another day, "
+                 "leave out this test, or add -e loadtest_during_backup=true.")
 
 
 def start():
@@ -95,8 +104,10 @@ def start():
         "id": settings["id"], "tests": settings["tests"], "version": settings["version"],
         "started": now.isoformat(timespec="seconds"), "outcome": "running", "why": "", "settings": settings, "results": {},
     })
-    # From here on, WSL has to log in now and then: see stop_conditions.py.
+    # From here on, WSL has to log in now and then: see stop_conditions.py. The directory is only for root, because
+    # what a test wants from WSL can hold a password.
     state.LOGIN.parent.mkdir(parents=True, exist_ok=True)
+    state.LOGIN.parent.chmod(0o700)
     state.LOGIN.write_text("")
     properties = {
         "Type": "exec",
@@ -104,8 +115,8 @@ def start():
         "KillMode": "mixed",
         # When the server shuts down, Incus stays until the clean-up is done.
         "After": "incus.service",
-        # For the clean-up, which waits for Incus and Postgres if it has to.
-        "TimeoutStopSec": "15min",
+        # For the clean-up, which waits for Incus and Postgres if it has to: longer than it goes on by itself.
+        "TimeoutStopSec": f"{created.PATIENCE + 300:.0f}s",
         # Only in case `run` hangs: it keeps to max_minutes itself.
         "RuntimeMaxSec": f"{settings['max_minutes'] + 5}min",
         "OOMScoreAdjust": "-900",
@@ -157,34 +168,43 @@ def after_run():
 def clean_up(keep=False):
     """Remove what a test created, and finish its results file. Whether nothing is left, except what is to be kept."""
     with state.lock():
+        # Nobody waits for an answer any more.
+        state.WSL_WANTED.unlink(missing_ok=True)
+        found = state.load()
+        if found:
+            settings, results = found
+            if results["outcome"] == "running":
+                results |= {"ended": state.now()} | how_it_ended(os.environ.get("SERVICE_RESULT"))
+                state.save(settings, results)
+            # In case this is cut off too.
+            write_results(results, dict.fromkeys(created.listed(), "the clean-up was cut off, so this may still be there"))
         left = created.remove_all(keep)
         for what, why in left.items():
             print(f"NOT removed: {what}: {why}")
-        found = state.load()
         if found:
-            _, results = found
-            if results["outcome"] == "running":
-                results |= {"ended": state.now()} | how_it_ended(os.environ.get("SERVICE_RESULT"))
-            results |= {"left_behind": left, "written_in_total": state.written()}
-            print(f"Results: {report.write(results, state.RESULTS)}")
+            print(f"Results: {write_results(results, left)}")
             state.forget()
         return not left
 
 
-def stop(keep=False):
+def write_results(results, left):
+    return report.write(results | {"left_behind": left, "written_in_total": state.written()}, state.RESULTS)
+
+
+def stop():
     running = unit_is_active()
     if running:
         # Returns after the clean-up. If it has just ended by itself, there is nothing to stop.
         subprocess.run(["systemctl", "stop", UNIT], stdin=subprocess.DEVNULL, check=False)
         if unit_is_active():
             sys.exit("The load test did not stop. See: systemctl status homeserver-loadtest")
-    clean = clean_up(keep)
+    clean = clean_up()
     if clean:
         print(f"{'The load test was stopped' if running else 'No load test was running'}. Nothing that the load tests created is left.")
     return clean
 
 
-COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop, "end": lambda: stop(keep=True)}
+COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:

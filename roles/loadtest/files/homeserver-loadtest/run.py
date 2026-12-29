@@ -3,6 +3,7 @@
 Everything here ends with Stopped as soon as a stop condition is met or somebody stops the test.
 """
 
+import contextlib
 import json
 import subprocess
 import tempfile
@@ -14,6 +15,12 @@ import created
 import state
 from saturation import is_saturated, saturation
 from stop_conditions import StopConditions
+
+INSTALL = """
+export DEBIAN_FRONTEND=noninteractive
+tries=0
+until apt-get -qq update; do tries=$((tries + 1)); [ "$tries" -lt 10 ]; sleep 5; done
+apt-get -qq -o DPkg::Lock::Timeout=300 install --no-install-recommends """
 
 
 class Stopped(Exception):
@@ -84,6 +91,13 @@ class Guard:
             self.check()
             time.sleep(0.05)
 
+    def next(self):
+        """The next measurement: what the server is like now."""
+        seen = len(self._measurements)
+        while len(self._measurements) == seen:
+            self.wait(0.05)
+        return self._measurements[-1]
+
     @property
     def written(self):
         """Bytes written to the disk since the test started."""
@@ -116,6 +130,7 @@ class Run:
         self.id = settings["id"]
         self.guard = Guard(settings)
         self._results = results
+        self._load_container = None
 
     def save(self):
         self._results["written"] = self.guard.written
@@ -151,29 +166,74 @@ class Run:
         self.guard.check()
         return output
 
-    def create(self, kind, name, make, keep=False):
-        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS.
+    def create(self, kind, name, make, keep=False, **details):
+        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS,
+        and `details` what its class needs. With `keep` it's gone only after `loadtest stop`, or when the next test starts."""
+        created.create(kind, name, self.id, make, keep, **details)
 
-        With `keep` it's gone only after `loadtest stop`, or when the next test starts.
+    def remove(self, kind, name):
+        """Remove something that `create` made, before the test ends."""
+        self.guard.check()
+        created.remove(kind, name)
+
+    def launch(self, name, memory):
+        """Launch a container with this memory cap. Returns a clock: the seconds since the launch began."""
+        begin = []
+
+        def make():
+            begin.append(time.monotonic())
+            self.command(
+                "incus", "launch", self.settings["container"]["image"], name, "--ephemeral",
+                "--config", f"{created.MARK}={self.id}", "--config", f"limits.memory={memory}",
+                # Ubuntu 26.04's systemd needs it in a container.
+                "--config", "security.nesting=true")
+
+        self.create("container", name, make)
+        return lambda: round(time.monotonic() - begin[0], 2)
+
+    def load_container(self, packages, before=""):
+        """The temporary container that makes the load, with these Ubuntu packages. Its name.
+
+        All tests of a run share it: the first one launches it. `before` is a shell script to run before the installation.
         """
-        created.create(kind, name, self.id, make, keep)
-
-    def load_container(self, install):
-        """Launch a temporary container and run the shell script `install` in it. Its name."""
-        name = f"loadtest-{self.id}"
-        settings = self.settings["container"]
-        self.create("container", name, lambda: self.command(
-            "incus", "launch", settings["image"], name, "--ephemeral",
-            "--config", f"{created.MARK}={self.id}", "--config", f"limits.memory={settings['memory']}",
-            # Ubuntu 26.04's systemd needs it in a container.
-            "--config", "security.nesting=true"))
-        self.inside(name, "for try in $(seq 60); do getent hosts archive.ubuntu.com && exit; sleep 1; done; exit 1")
-        self.inside(name, install)
-        return name
+        if not self._load_container:
+            name = f"loadtest-{self.id}"
+            self.launch(name, self.settings["container"]["memory"])
+            self.inside(name, "for try in $(seq 60); do getent hosts archive.ubuntu.com && exit; sleep 1; done; exit 1")
+            self._load_container = name
+        self.inside(self._load_container, f"{before}{INSTALL}{packages} >/dev/null")
+        return self._load_container
 
     def inside(self, container, script, stdin="", finish=False):
         """Run a shell script in a container and return its output."""
         return self.command("incus", "exec", container, "--", "sh", "-ec", script, stdin=stdin, finish=finish)
+
+    def ask_wsl(self, what, settings):
+        """Let WSL do something, and return its answer. files/watch-run sees it at its next login and knows what to do."""
+        # Twice, because one failure can be the Wi-Fi.
+        for _ in range(2):
+            state.WSL_ANSWER.unlink(missing_ok=True)
+            state.replace(state.WSL_WANTED, f"{what} {json.dumps(settings)}\n")
+            # Without WSL, a stop condition ends this.
+            while not state.WSL_ANSWER.exists():
+                self.guard.wait(0.5)
+            if answer := state.WSL_ANSWER.read_text().strip():
+                return json.loads(answer)
+        raise RuntimeError(f"WSL could not do this: {what}")
+
+    @contextlib.contextmanager
+    def figure(self, result, what, where=""):
+        """Measure one thing: `with run.figure(..) as figure: figure |= {"figure": .., "unit": .., "response_ms": {..}}`.
+
+        It is added to result["figures"] together with what the server did meanwhile. `response_ms` is optional.
+        The report compares figures with the same `what` and another `where`.
+        """
+        figure = {"what": what, "where": where}
+        mark = self.guard.mark()
+        yield figure
+        figure["server"] = self.guard.since(mark)
+        result["figures"].append(figure)
+        self.save()
 
     def ramp(self, result, loads, step):
         """Raise the load until more load adds no more work.

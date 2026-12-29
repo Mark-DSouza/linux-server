@@ -3,6 +3,8 @@
 # runs this on its server.
 # - A login shows one line if all is well, or else what is wrong.
 # - A failed service and a failed backup show up and leave again, also from db.
+# - Postgres and Garage show up when somebody stops them, which systemd doesn't call a
+#   failure. A restart is no problem.
 # - A Postgres process that the kernel kills for lack of memory stays until it is
 #   acknowledged. Postgres recovers by itself, so nothing else tells.
 # A crash of the server is not tried: it would end this test (tests/unit/test_health_events.py).
@@ -33,6 +35,7 @@ printf '#!/bin/sh\necho "the old disk warning"\n' | sudo tee "$old" >/dev/null
 sudo chmod 755 "$old"
 # A runner may have a failed service of its own, and a fuller disk than the laptop.
 sudo systemctl reset-failed
+playbook health-dry-run site.yml --tags health --check --diff || fail "A dry run fails on a server without the health check"
 tests/target/apply --twice health
 [ ! -e "$old" ] || fail "The old disk warning is still there"
 tests/target/verify health
@@ -64,6 +67,23 @@ too_full 1
 shows "a disk that is too full" '^  - host: / is nearly full, since .* is used$'
 too_full 99
 all_ok "with enough space it leaves"
+
+echo "--- A deliberate stop"
+postgres=postgresql@$(in_db ls /etc/postgresql)-main.service
+# db first, because it archives to garage when it stops.
+in_db systemctl stop "$postgres"
+in_instance garage systemctl stop garage.service
+# systemd forgets a stopped postgresql@18-main, and then it is shown as postgresql@*.
+shows "Postgres was stopped" "^  - db: postgresql@([0-9]+-main|\*)\.service isn't running, since [0-9]+ [A-Z]"
+expect "both are listed, and nothing else" "garage: garage.service
+db: postgresql@" "$(problems | sed "s/ isn't running.*//; s/@.*/@/")"
+in_instance garage systemctl start garage.service
+in_db systemctl start "$postgres"
+all_ok "both run again"
+in_db systemctl --no-block restart "$postgres"
+all_ok "a restart is no problem"
+in_instance garage systemctl is-active --quiet garage.service || fail "garage doesn't run"
+in_db systemctl is-active --quiet "$postgres" || fail "Postgres doesn't run, so the check missed it"
 
 echo "--- A Postgres process is killed at db's memory cap"
 if in_db runuser -u postgres -- psql -XAtqc \

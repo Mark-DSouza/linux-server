@@ -7,8 +7,12 @@ health_valid_minutes: 15
 # Warn when a filesystem is at least this full (percent).
 health_disk_percent: 85
 
-# Containers whose services are checked. One that isn't running is a problem.
-health_containers: ["{{ garage_instance }}", "{{ db_instance }}"]
+# Containers whose services are checked, and the service that each is there for. One that
+# isn't running is a problem, for whatever reason. The service can be a pattern: Postgres
+# has its version in the name, and one that runs is enough.
+health_containers:
+  - { name: "{{ garage_instance }}", service: garage.service }
+  - { name: "{{ db_instance }}", service: "postgresql@*.service" }
 
 # Backups are made every night, so one is overdue 2 hours after it should have been made.
 health_backup_max_age_hours: 26

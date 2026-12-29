@@ -1566,6 +1566,11 @@
             systemctl is-active homeserver-loadtest
             set -e
             incus list --format=csv --columns=n '^loadtest-'
+            find /var/lib/homeserver-loadtest -name 'disk-*' 2>/dev/null || true
+            # Buckets and keys by their names in Garage. `|| true`: grep fails if there are none.
+            buckets=$(incus exec {{ garage_instance }} -- garage json-api ListBuckets)
+            keys=$(incus exec {{ garage_instance }} -- garage json-api ListKeys)
+            printf '%s\n' "$buckets" "$keys" | grep -o '"loadtest-[^"]*"' || true
             incus exec {{ db_instance }} -- runuser -u postgres -- psql -XAtc "$1"
           - sh
           - >-

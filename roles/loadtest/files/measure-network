@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# measure-network <user@server> <seconds>
+# How fast the network between WSL and the server is: the delay of a byte there and
+# back, and then the speed in each direction for so many seconds. It uses SSH, so it
+# needs no other port and no tool on either side. Prints JSON.
+set -euo pipefail
+
+server=$1
+seconds=$2
+[[ $seconds =~ ^[0-9]+$ ]] || { echo "Not a number of seconds: $seconds" >&2; exit 2; }
+# It gives up after 15 seconds without an answer.
+connect() {
+  ssh -o BatchMode=yes -o ControlPath=none -o Compression=no -o ConnectTimeout=15 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$server" "$1"
+}
+now() { echo "${EPOCHREALTIME//[.,]/}"; } # in microseconds
+mbit() { awk '$1 > 0 && $2 > 0 {printf "%.1f", $1 * 8 / $2; found = 1} END {exit !found}'; } # <bytes> <microseconds>
+
+coproc connect cat
+exec {from}<&"${COPROC[0]}" {to}>&"${COPROC[1]}"
+there_and_back() { echo >&"$to" && read -r -u "$from"; }
+there_and_back # Includes the login.
+delay=$(for _ in {1..20}; do
+  begin=$(now)
+  there_and_back
+  echo "$(($(now) - begin))"
+done | sort -n | awk '{sum += $1; us[NR] = $1} END {printf "{\"average\": %.1f, \"p95\": %.1f}", sum / NR / 1000, us[int(NR * 0.95)] / 1000}')
+exec {to}>&- {from}<&-
+
+# Each time the receiver counts, from the first byte to the last.
+# shellcheck disable=SC2016 # the server fills these in
+count='head --bytes=1 >/dev/null; begin=${EPOCHREALTIME//[.,]/}; bytes=$(wc --bytes); echo "$bytes $((${EPOCHREALTIME//[.,]/} - begin))"'
+to_server=$({ timeout "$seconds" cat /dev/zero || true; } | connect "bash -c '$count'" | mbit)
+to_wsl=$(connect "timeout $seconds cat /dev/zero || true" | bash -c "$count" | mbit)
+printf '{"delay_ms": %s, "to_server_mbit": %s, "to_wsl_mbit": %s}\n' "$delay" "$to_server" "$to_wsl"

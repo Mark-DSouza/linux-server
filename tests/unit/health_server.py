@@ -21,10 +21,12 @@ HOUR = 3600
 CONFIG = {
     "disk_percent": 85,
     "valid_minutes": 15,
-    "containers": ["db", "garage"],
+    "containers": [{"name": "db", "service": "postgresql@*.service"}, {"name": "garage", "service": "garage.service"}],
+    "start_seconds": 0,
     "backup": {"container": "db", "unit": "pgbackrest-backup.service", "stanza": "main", "max_age_hours": 26},
 }
 STOPPED = "d93fb3c9c24d451a97cea615ce59c00b"  # MESSAGE_ID of journald's last words, "Journal stopped"
+MAIN = {"db": "postgresql@18-main.service", "garage": "garage.service"}
 SHUTDOWN = "98268866d1d54a499c4e98921d93bc40"  # of logind's "System is rebooting."
 
 # Every fake. The files <command>.hangs and <command>.fails in its directory make it do that.
@@ -36,19 +38,29 @@ echo "$*" >>@NAME@.calls
 misused() { echo "@NAME@ $*" >>"@ROOT@/misused"; exit 64; }
 @SCRIPT@
 """
-# The file `failed` has a line for each unit: name, SubState, Result, time.
+# The files `failed` and, for a container's main service, `main` have a line for each unit: name, ActiveState,
+# SubState, Result, time and job. What isn't there gets the answer that systemd has for it. `main.next` replaces
+# `main` once that has been shown.
 SYSTEMCTL = """
 case $1 in
   list-units)
     [ "$*" = "list-units --all --state=failed,auto-restart --plain --no-legend --no-pager" ] || misused "$@"
-    while read -r unit sub _; do echo "$unit loaded activating $sub A made-up service"; done <failed ;;
+    while read -r unit active sub _; do
+      case $sub in failed | auto-restart) echo "$unit loaded $active $sub A made-up service" ;; esac
+    done < <(cat failed main) ;;
   show)
-    [ "$2 $3 $4" = "--timestamp=unix --property=Id,SubState,Result,StateChangeTimestamp --" ] || misused "$@"
+    [ "$2 $3 $4" = "--timestamp=unix --property=Id,ActiveState,SubState,Result,StateChangeTimestamp,Job --" ] || misused "$@"
     for unit in "${@:5}"; do
-      while read -r name sub result when; do
-        [ "$name" != "$unit" ] || printf 'Id=%s\\nSubState=%s\\nResult=%s\\nStateChangeTimestamp=@%s\\n\\n' "$name" "$sub" "$result" "$when"
-      done <failed
-    done ;;
+      found=
+      while read -r name active sub result when job; do
+        [[ $name == $unit ]] || continue
+        found=yes
+        printf '%s\\n' "Id=$name" "ActiveState=$active" "SubState=$sub" "Result=$result" "StateChangeTimestamp=${when:+@}$when" "Job=$job" ""
+      done < <(cat failed main)
+      [ -n "$found" ] || [[ $unit == *"*"* ]] \\
+        || printf '%s\\n' "Id=$unit" ActiveState=inactive SubState=dead Result=success StateChangeTimestamp= Job= ""
+    done
+    [ ! -e main.next ] || mv main.next main ;;
   *) misused "$@" ;;
 esac
 """
@@ -115,6 +127,9 @@ class Server:
                 self.write(f"{place}/{name}", text)
                 (root / place / name).chmod(0o755)
             self.write(f"{place}/failed", "")
+            self.write(f"{place}/main", "")
+        for place in MAIN:
+            self.main(place)
         self.journal = []
         self.boot("boot1", self.now - 30 * HOUR)
         self.log("System is rebooting.", self.now - 24 * HOUR - 90, MESSAGE_ID=SHUTDOWN)
@@ -161,7 +176,12 @@ class Server:
 
     def fail(self, place, unit, when, *, sub="failed", result="exit-code"):
         with (self.root / place / "failed").open("a") as file:
-            file.write(f"{unit} {sub} {result} {when}\n")
+            file.write(f"{unit} {'failed' if sub == 'failed' else 'activating'} {sub} {result} {when}\n")
+
+    def main(self, place, state="active", sub="running", *, since=None, job="", result="success", then=False):
+        """The state of a container's main service, from now on or, with `then`, once it has been looked at."""
+        since = self.now - 24 * HOUR if since is None else since
+        self.write(f"{place}/main{'.next' if then else ''}", f"{MAIN[place]} {state} {sub} {result} {since} {job}\n")
 
     def repair(self, place):
         self.write(f"{place}/failed", "")

@@ -7,4 +7,6 @@ journalctl --no-pager --lines=100 --unit=homeserver-loadtest
 ls -lR /var/lib/homeserver-loadtest
 cat /var/lib/homeserver-loadtest/created
 incus list
+incus exec garage -- garage bucket list
+incus exec garage -- garage key list
 incus operation list

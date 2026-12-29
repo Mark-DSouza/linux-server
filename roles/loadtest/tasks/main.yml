@@ -29,6 +29,7 @@
       max_minutes: "{{ loadtest_max_minutes | int }}"
       # A runner in CI has no sensor.
       require_temperature: "{{ laptop_hardware | bool }}"
+      host_seconds: "{{ loadtest_host_seconds | int }}"
       step_seconds: "{{ loadtest_step_seconds | int }}"
       gain: "{{ loadtest_gain | float }}"
       limits:
@@ -44,9 +45,39 @@
         service: "{{ pgbackrest_timer | replace('.timer', '.service') }}"
         time: "{{ pgbackrest_backup_time }}"
         minutes: "{{ loadtest_backup_minutes | int }}"
+        full_day: "{{ pgbackrest_full_day }}"
+        stanza: "{{ pgbackrest_stanza }}"
+        load: "{{ loadtest_backup_load | bool }}"
+        load_minutes: "{{ loadtest_backup_load_minutes | int }}"
       container:
         image: "{{ loadtest_image }}"
         memory: "{{ loadtest_memory }}"
+      containers:
+        memory_mib: "{{ (loadtest_containers_memory | replace('iB', 'B') | human_to_bytes) // 1048576 }}"
+        memory_left_mib: "{{ loadtest_containers_memory_left_mib | int }}"
+        launch_s: "{{ loadtest_containers_launch_limit_s | int }}"
+        most: "{{ loadtest_containers_most | int }}"
+      combined:
+        seconds: "{{ loadtest_combined_seconds | int }}"
+        clients: "{{ loadtest_combined_clients | int }}"
+        connections: "{{ loadtest_combined_connections | int }}"
+      wsl:
+        mib: "{{ loadtest_wsl_mib | int }}"
+      disk:
+        mib: "{{ loadtest_disk_mib | int }}"
+      garage:
+        container: "{{ garage_instance }}"
+        endpoint: "{{ garage_s3_endpoint }}"
+        region: "{{ garage_s3_region }}"
+        connections: >-
+          {{ loadtest_garage_connections.split(',') | map('int') | list if loadtest_garage_connections is string
+             else loadtest_garage_connections }}
+        small:
+          kib: "{{ loadtest_garage_small_kib | int }}"
+          count: "{{ loadtest_garage_small_count | int }}"
+        large:
+          kib: "{{ loadtest_garage_large_kib | int }}"
+          count: "{{ loadtest_garage_large_count | int }}"
       db:
         container: "{{ db_instance }}"
         address: "{{ db_address }}"
@@ -57,11 +88,15 @@
   register: loadtest_start
   changed_when: true
 
-# Its SSH logins also show the server that WSL is still there.
+# Its SSH logins also show the server that WSL is still there. The test `wsl` lets it put
+# load on db and garage, with the commands that those roles install.
 - name: Wait for the load test, with a new SSH login every few seconds
   delegate_to: localhost
   ansible.builtin.command:
     argv: ["{{ role_path }}/files/watch-run", "{{ ansible_user }}@{{ ansible_host }}"]
+  environment:
+    PSQL: "{{ db_client_bin }}"
+    AWS: "{{ garage_aws_cli }}"
   changed_when: false
 
 - name: Results

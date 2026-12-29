@@ -12,6 +12,7 @@ A check runs in the background every few minutes (homeserver-health.timer). READ
 
 import contextlib
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -38,14 +39,17 @@ NOT_DISKS = ["tmpfs", "devtmpfs", "squashfs", "overlay", "efivarfs"]
 # pgBackRest's status codes for a repository without a backup.
 NO_BACKUP = [1, 2, 3]
 
-# Prints the properties of each failed unit. One that fails over and over isn't
-# `failed` while it waits for its next start. Unit names have no spaces.
-FAILED_UNITS = """
+# Prints the properties of each failed unit, and of the unit or pattern $1. One that
+# fails over and over isn't `failed` while it waits for its next start. Unit names have
+# no spaces.
+UNITS = """
 set -f
 units=$(systemctl list-units --all --state=failed,auto-restart --plain --no-legend --no-pager) || exit 1
 units=$(printf '%s\\n' "$units" | cut -d' ' -f1)
-[ -z "$units" ] || systemctl show --timestamp=unix --property=Id,SubState,Result,StateChangeTimestamp -- $units
+[ -z "$units$1" ] || systemctl show --timestamp=unix --property=Id,ActiveState,SubState,Result,StateChangeTimestamp,Job -- $units $1
 """
+# Of a unit that does its work.
+RUNNING = ("active", "reloading", "refreshing")
 
 
 # The kernel's two lines for a process that it kills for lack of memory (mm/oom_kill.c).
@@ -238,38 +242,74 @@ class Check:
             self.problem("unknown", "host", "the journal can't be read, so killed processes and restarts don't show up here")
         self.watchdog()
 
-    def services(self, where, run):
+    def units(self, run, main):
+        """The units that have failed, and a container's main service, by name."""
+        units = {}
+        for block in run("sh", "-c", UNITS, "sh", main).split("\n\n"):
+            if block.strip():
+                unit = dict(line.split("=", 1) for line in block.strip().splitlines())
+                failed = unit["ActiveState"] == "failed"
+                units[unit["Id"]] = {
+                    "main": fnmatch.fnmatchcase(unit["Id"], main), "state": unit["ActiveState"], "failed": failed,
+                    "since": int(unit["StateChangeTimestamp"].lstrip("@") or 0),
+                    # One that waits for its next start may have ended normally.
+                    "again": unit["ActiveState"] == "activating" and unit["Result"] != "success",
+                    "starting": unit["ActiveState"] == "activating" or bool(unit["Job"]) and not failed,
+                }
+        return units
+
+    def settled(self, run, main):
+        """The units, once a main service that is just starting or stopping has had a moment to finish that."""
+        until = time.monotonic() + self.config.get("start_seconds", 15)
+        while True:
+            units = self.units(run, main)
+            mine = [unit for unit in units.values() if unit["main"]]
+            changing = any(unit["state"] == "deactivating" or unit["starting"] and not unit["again"] for unit in mine)
+            if not changing or any(unit["state"] in RUNNING for unit in mine) or time.monotonic() >= until:
+                return units
+            time.sleep(2)
+
+    def services(self, where, run, main=""):
         try:
-            units = [dict(line.split("=", 1) for line in block.splitlines())
-                     for block in run("sh", "-c", FAILED_UNITS).split("\n\n") if block.strip()]
-            units = [(unit["Id"], unit["SubState"], unit["Result"], int(unit["StateChangeTimestamp"].lstrip("@") or 0))
-                     for unit in units]
+            units = self.settled(run, main)
         except (Unknown, ValueError, KeyError):
             systemd = "systemd" if where == "host" else "systemd in the container"
             self.problem("unknown", where, f"{systemd} doesn't answer, so failed services don't show up here")
             return
         backup = self.config["backup"]
-        for name, state, result, when in units:
-            # One that waits for its next start may have ended normally.
-            if state != "failed" and result == "success":
+        for name, unit in units.items():
+            if not unit["failed"] and not unit["again"]:
                 continue
             if (where, name) == (backup["container"], backup["unit"]):
-                self.backup_failed = when
+                self.backup_failed = unit["since"]
                 continue
-            again = "" if state == "failed" else ", and systemd is about to start it again"
-            self.problem("service", where, f"{name} has failed{again}", when)
+            again = ", and systemd is about to start it again" if unit["again"] else ""
+            self.problem("service", where, f"{name} has failed{again}", unit["since"])
+        if main:
+            self.not_running(where, main, {name: unit for name, unit in units.items() if unit["main"]})
+
+    def not_running(self, where, main, units):
+        """A main service that doesn't run is a problem, also if somebody stopped it or it ended without an error."""
+        if not units:
+            # systemd forgets a stopped postgresql@18-main, so its real name isn't known.
+            self.problem("service", where, f"{main} isn't running")
+        if any(unit["state"] in RUNNING or unit["failed"] or unit["again"] for unit in units.values()):
+            return
+        for name, unit in units.items():
+            what = "is stopping" if unit["state"] == "deactivating" else "is starting" if unit["starting"] else "isn't running"
+            self.problem("service", where, f"{name} {what}", unit["since"])
 
     def containers(self):
-        names = self.config["containers"]
+        services = {container["name"]: container["service"] for container in self.config["containers"]}
         try:
             states = dict(line.split(",") for line in self.run("incus", "list", "--format=csv", "--columns=ns").splitlines())
         except (Unknown, ValueError):
-            self.problem("unknown", "host", f"Incus doesn't answer, so nothing is known about {', '.join(names)}")
-            self.unreachable = set(names)
+            self.problem("unknown", "host", f"Incus doesn't answer, so nothing is known about {', '.join(services)}")
+            self.unreachable = set(services)
             return
-        for name in names:
+        for name, service in services.items():
             if states.get(name) == "RUNNING":
-                self.services(name, lambda *command, name=name: self.inside(name, *command))
+                self.services(name, lambda *command, name=name: self.inside(name, *command), service)
             else:
                 self.unreachable.add(name)
                 self.problem("container", name, f"the container is {states.get(name, 'gone').lower()}")

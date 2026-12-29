@@ -27,6 +27,11 @@
     enabled: true
     state: started
     daemon_reload: true
+  # A dry run hasn't installed a unit that is new, so it can't start it.
+  register: base_watchdog_timer
+  failed_when: >-
+    base_watchdog_timer is failed and
+    not (ansible_check_mode and 'Could not find the requested service' in base_watchdog_timer.msg | default(''))
 
 # Set here and not on the kernel's command line, so it doesn't count at the very start
 # of a boot: a kernel that can't start would panic again at every restart, and it is

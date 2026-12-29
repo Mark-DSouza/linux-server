@@ -52,3 +52,8 @@
     enabled: true
     state: started
     daemon_reload: true
+  # A dry run hasn't installed a unit that is new, so it can't start it.
+  register: health_timer
+  failed_when: >-
+    health_timer is failed and
+    not (ansible_check_mode and 'Could not find the requested service' in health_timer.msg | default(''))
