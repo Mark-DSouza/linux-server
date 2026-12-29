@@ -1,6 +1,6 @@
 """When a load test has to stop, judged from the measurements that `measure` prints.
 
-An attack session may ignore the conditions in CAN_BE_IGNORED, because slow logins and
+An overload ignores the conditions in CAN_BE_IGNORED, because slow logins and
 low memory are what it tests. The others protect the laptop itself.
 """
 

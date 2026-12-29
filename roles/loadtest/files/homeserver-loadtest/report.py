@@ -39,6 +39,8 @@ def lines(results):
             yield from [*backup(**result["backup"]), ""]
         if result.get("steps"):
             yield from ramp(result)
+        elif "overload" in result:
+            yield from overload(result)
         elif "launches" in result:
             yield from containers(result)
         elif result.get("figures"):
@@ -124,6 +126,17 @@ def containers(result):
                f"{server['cpu_busy']:.0%}", f"{server['disk_busy']:.0%}", f"{server['memory_waiting']:.0%}",
                known(server["cpu_temp_c"]), f"{server['disk_written'] / GB:.2f}"]
         yield f"| {' | '.join(map(str, row))} |"
+
+
+def overload(result):
+    """The result of tests/overload.py. files/overload in WSL has the verdict."""
+    settings = {name: value for name, value in result["overload"].items() if name != "name"}
+    yield f"- Settings: {json.dumps(settings)}"
+    if settings.get("containers"):
+        yield f"- Containers with load: {result['containers']}"
+    yield from (f"- {what}{f' ({times} times)' if times > 1 else ''}" for what, times in result["noticed"].items())
+    if not result["server"]:
+        yield "- The load was not on until its end."
 
 
 def backup(state, under_load, why="", made=None, compared_with=None, load_stopped_after=None):

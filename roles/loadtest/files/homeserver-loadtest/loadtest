@@ -1,10 +1,11 @@
 #!/usr/bin/python3 -B
-"""loadtest start | stop | run | clean-up   (managed by Ansible, roles/loadtest)
+"""loadtest start | check | stop | run | clean-up   (managed by Ansible, roles/loadtest)
 
 Runs a load test on the server, as root, in a systemd unit of its own, so that the test
 and its clean-up don't depend on the connection to WSL.
 
 start     reads the settings (JSON) from stdin, refuses if this is a bad moment, and starts the unit.
+check     only refuses, for the same reasons. Starts nothing, and changes nothing.
 run       the unit's main process: runs the tests, one after another.
 clean-up  what systemd runs after `run`, however it ended: removes what the test created and
           writes the results file.
@@ -68,14 +69,15 @@ def refuse_near_the_backup(settings):
                  f"backup gets {backup['minutes']}. Try again later, or add -e loadtest_during_backup=true.")
     # The backup's service makes a full one on this day. Another one would make the oldest full backup expire.
     tomorrow = DAYS[(DAYS.index(today) + 1) % 7]
-    if "backup" in settings["tests"] and backup["full_day"] in (today, tomorrow if now + settings["max_minutes"] >= 24 * 60 else today):
+    makes_one = "backup" in settings["tests"] or settings.get("overload", {}).get("backup")
+    if makes_one and backup["full_day"] in (today, tomorrow if now + settings["max_minutes"] >= 24 * 60 else today):
         sys.exit(f"The nightly backup is a full one on {backup['full_day']}, and the test 'backup' would make another. The oldest full backup "
                  "would expire, and with it about a week in which db can be restored to any moment. Try again on another day, "
                  "leave out this test, or add -e loadtest_during_backup=true.")
 
 
-def start():
-    settings = json.load(sys.stdin)
+def refuse_settings(settings):
+    """Exit if there can't be such a test, or not now because of another one."""
     if unit_is_active():
         sys.exit("A load test is already running. Stop it with: ansible-playbook loadtest.yml --tags stop")
     for test in settings["tests"]:
@@ -85,8 +87,10 @@ def start():
         sys.exit("No load test was chosen")
     if refused := set(settings["ignore"]) - CAN_BE_IGNORED:
         sys.exit(f"These stop conditions can't be switched off: {', '.join(sorted(refused))}")
-    if not clean_up():
-        sys.exit("What an earlier test left behind could not be removed. See above.")
+
+
+def refuse_now(settings):
+    """Exit if this is a bad moment for a test."""
     if state.written() >= settings["limits"]["written_gb"] * GB:
         sys.exit(f"The load tests have written {state.written() / GB:.0f} GB in total, and the limit is {settings['limits']['written_gb']}. "
                  "Raise it with -e loadtest_written_limit_gb=<GB> if the disk may take more.")
@@ -97,6 +101,20 @@ def start():
         sys.exit(f"The server can't be measured, so a test could not stop in time:\n{measured.stderr}")
     if settings["require_temperature"] and json.loads(measured.stdout)["cpu_temp_c"] is None:
         sys.exit("The CPU's temperature can't be read, so a test could not stop when it gets too hot")
+
+
+def check():
+    settings = json.load(sys.stdin)
+    refuse_settings(settings)
+    refuse_now(settings)
+
+
+def start():
+    settings = json.load(sys.stdin)
+    refuse_settings(settings)
+    if not clean_up():
+        sys.exit("What an earlier test left behind could not be removed. See above.")
+    refuse_now(settings)
 
     now = datetime.now(UTC)
     settings["id"] = f"{now:%Y%m%dt%H%M%S}-{secrets.token_hex(2)}"
@@ -169,7 +187,8 @@ def clean_up(keep=False):
     """Remove what a test created, and finish its results file. Whether nothing is left, except what is to be kept."""
     with state.lock():
         # Nobody waits for an answer any more.
-        state.WSL_WANTED.unlink(missing_ok=True)
+        for path in (state.WSL_WANTED, state.OVERLOAD, state.OVERLOAD_BEGIN):
+            path.unlink(missing_ok=True)
         found = state.load()
         if found:
             settings, results = found
@@ -204,7 +223,7 @@ def stop():
     return clean
 
 
-COMMANDS = {"start": start, "run": run, "clean-up": after_run, "stop": stop}
+COMMANDS = {"start": start, "check": check, "run": run, "clean-up": after_run, "stop": stop}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:

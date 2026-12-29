@@ -22,6 +22,9 @@ LOGIN = ROOT / "run/homeserver-loadtest/ssh-login"
 # What a test wants WSL to do, and the answer: see Run.ask_wsl.
 WSL_WANTED = LOGIN.with_name("wsl-wanted")
 WSL_ANSWER = LOGIN.with_name("wsl-answer")
+# The logins that WSL needs for an overload, and its answer that the load may begin: see tests/overload.py.
+OVERLOAD = LOGIN.with_name("overload.json")
+OVERLOAD_BEGIN = LOGIN.with_name("overload-begin")
 
 
 def now():

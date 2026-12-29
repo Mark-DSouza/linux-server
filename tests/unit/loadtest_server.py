@@ -35,7 +35,8 @@ CALM = {
 # text), slow-launch, down (Postgres refuses the first connection), no-drop, clock and backup (in the db container), connections,
 # container-total (how many containers fit in it), container-uses (bytes of the server's memory that each new container takes),
 # load-takes and backup-takes (seconds), day (in the db container), backups (what pgbackrest info prints) and backups-after (the same
-# after the next backup), backup-fails (once for each line), errors and
+# after the next backup), backup-fails (once for each line), no-begin (WSL doesn't say that an overload
+# may begin), pool-free (bytes), quota (how many times a container gets more disk space), errors and
 # errors-during-backup (requests that garage refuses), cut-off (S3 breaks off in the middle of so many answers). The file loads gets a line when a load or a backup begins and when it ends.
 INCUS = r'''
 cd "$SERVER"
@@ -167,6 +168,13 @@ case $1 in
         mv backups-after backups ;;
       *"journalctl --unit=pgbackrest-backup.service"*) echo "P00  ERROR: [082]: WAL segment was not archived before the 60000ms timeout" ;;
       *is-system-running*) ;;
+      *"/root/load"*) load hog ;;
+      *" df "*) cat pool-free ;;
+      *fallocate*)
+        [[ $* =~ --length\ ([0-9]+)GiB ]]
+        if [ "$(file quota 1000)" -eq 0 ]; then echo "fallocate: fallocate failed: Disk quota exceeded" >&2; exit 1; fi
+        echo $(($(file quota 1000) - 1)) >quota
+        echo $(($(cat pool-free) - (BASH_REMATCH[1] << 30))) >pool-free ;;
       *" systemctl "*) file backup inactive ;;
       *--connections=*)
         [[ $* =~ " "(upload|download)" " ]] && load "${BASH_REMATCH[1]}"
@@ -214,6 +222,9 @@ for _ in [] if "--once" in sys.argv or (Path(os.environ["SERVER"]) / "measure-en
         print(json.dumps(last), flush=True)
     elif not (Path(os.environ["SERVER"]) / "measure-hangs").exists():
         print(lines[-1], flush=True)
+    # WSL, for an overload.
+    if (Path(os.environ["SERVER"]) / "run/homeserver-loadtest/overload.json").exists() and not (Path(os.environ["SERVER"]) / "no-begin").exists():
+        (Path(os.environ["SERVER"]) / "run/homeserver-loadtest/overload-begin").touch()
     # WSL, for Run.ask_wsl.
     wanted = Path(os.environ["SERVER"]) / "run/homeserver-loadtest/wsl-wanted"
     if wanted.exists():
@@ -377,8 +388,11 @@ class Server:
         started = self.call("start")
         assert started.returncode == 0, started.stdout
         self.running = subprocess.Popen(**self.command("run"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.until(lambda: not until_it_hangs or (self.root / "hanging").exists())
+
+    def until(self, condition):
         until = time.monotonic() + 30
-        while until_it_hangs and not (self.root / "hanging").exists():
+        while not condition():
             assert time.monotonic() < until, "it doesn't come to that"
             time.sleep(0.02)
 

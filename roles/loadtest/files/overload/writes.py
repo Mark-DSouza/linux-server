@@ -1,4 +1,4 @@
-"""The write check: small writes to `db` and `garage` all through a session, and afterwards which of the confirmed ones are lost.
+"""The write check: small writes to `db` and `garage` all through an overload, and afterwards which of the confirmed ones are lost.
 
 Before each write a line goes to the record in WSL, and another one after the answer. Only a
 write whose answer is on the disk here is confirmed. One without is unknown: it may be there
@@ -17,9 +17,24 @@ from server import call, last_line
 ANSWER = 20
 
 
-def content(session_id, number):
+def content(overload_id, number):
     """What write `number` has to look like, as 64 characters."""
-    return hashlib.sha256(f"{session_id} {number}".encode()).hexdigest()
+    return hashlib.sha256(f"{overload_id} {number}".encode()).hexdigest()
+
+
+def sql(psql, login, statement, limit):
+    """Run SQL in db over a connection of its own: what `call` returns."""
+    return call([psql, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement], limit, env={
+        "PGHOST": login["host"], "PGPORT": str(login["port"]), "PGDATABASE": login["database"], "PGUSER": login["user"],
+        "PGPASSWORD": login["password"], "PGPASSFILE": "/dev/null", "PGCONNECT_TIMEOUT": str(ANSWER)})
+
+
+def curl(login, transfers, most, limit):
+    """Requests to Garage, each for at most so many seconds: what `call` returns, with "<status> <number> <curl's exit code>" for each."""
+    # The secret goes in on stdin, so that no list of processes shows it.
+    config = ["silent", "show-error", f"max-time = {most}", f'aws-sigv4 = "aws:amz:{login["region"]}:s3"',
+              f'user = "{login["key_id"]}:{login["secret"]}"', r'write-out = "%{http_code} %{urlnum} %{exitcode}\n"', *transfers]
+    return call(["curl", "--disable", "--config", "-"], limit, stdin="\n".join(config) + "\n")
 
 
 class Db:
@@ -27,16 +42,13 @@ class Db:
 
     name = "db"
 
-    def __init__(self, session_id, login, psql):
-        self.id = session_id
+    def __init__(self, overload_id, login, psql):
+        self.id = overload_id
         self.login = login
         self.psql = psql
 
     def _sql(self, statement, limit=ANSWER):
-        login = self.login
-        return call([self.psql, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement], limit, env={
-            "PGHOST": login["host"], "PGPORT": str(login["port"]), "PGDATABASE": login["name"], "PGUSER": login["name"],
-            "PGPASSWORD": login["password"], "PGCONNECT_TIMEOUT": str(ANSWER)})
+        return sql(self.psql, self.login, statement, limit)
 
     def prepare(self):
         status, _, err = self._sql("create table if not exists writes (n bigint primary key, content text not null)", 60)
@@ -62,16 +74,9 @@ class Garage:
 
     name = "garage"
 
-    def __init__(self, session_id, login):
-        self.id = session_id
+    def __init__(self, overload_id, login):
+        self.id = overload_id
         self.login = login
-
-    def _curl(self, transfers, limit):
-        # The secret goes in on stdin, so that no list of processes shows it.
-        login = self.login
-        config = ["silent", "show-error", f"max-time = {ANSWER}", f'aws-sigv4 = "aws:amz:{login["region"]}:s3"',
-                  f'user = "{login["key_id"]}:{login["secret"]}"', r'write-out = "%{http_code} %{urlnum} %{exitcode}\n"', *transfers]
-        return call(["curl", "--disable", "--config", "-"], limit, stdin="\n".join(config) + "\n")
 
     def _url(self, number):
         return f'url = "{self.login["endpoint"]}/{self.login["bucket"]}/{number}"'
@@ -83,9 +88,10 @@ class Garage:
         """Its bucket is there already."""
 
     def write(self, number):
-        status, out, err = self._curl(
+        status, out, err = curl(
+            self.login,
             [self._url(number), 'request = "PUT"', 'header = "Content-Type: text/plain"', f'data-binary = "{self._object(number)}"'],
-            ANSWER + 5)
+            ANSWER, ANSWER + 5)
         if status == 0 and out.split()[-3:-2] == ["200"]:
             return None
         return last_line(err or out)
@@ -93,7 +99,7 @@ class Garage:
     def read(self, numbers):
         with tempfile.TemporaryDirectory() as folder:
             transfers = [line for n in numbers for line in (self._url(n), f'output = "{folder}/{n}"')]
-            _, out, _ = self._curl(transfers, 60 + len(numbers))
+            _, out, _ = curl(self.login, transfers, ANSWER, 60 + len(numbers))
             found = {}
             for line in out.splitlines():
                 code, position, failed = line.split()

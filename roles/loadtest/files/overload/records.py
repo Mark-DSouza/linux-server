@@ -1,14 +1,14 @@
-"""The files of an attack session, in a directory of its own in WSL.
+"""The files of one overload, in a directory of its own in WSL.
 
-session.json      what the session is: Session.settings
+overload.json     what the overload is: Overload.settings
 logins.jsonl      every SSH login that was tried: at, took (seconds), ok, why (not), boot_id (of the server)
 writes-*.jsonl    for db and garage: a line before each write, and one with the answer. See writes.py.
-recovery.jsonl    after the attack: at, healthy, why (not)
-writes.json       after the attack: what became of the confirmed writes
+recovery.jsonl    after the load: at, healthy, why (not)
+writes.json       after the load: what became of the confirmed writes
 health.json       the health line's last result
 server.json       what the server measured and removed
+wsl.json          what the load from WSL did and ran into
 verdict.json, .md
-attacker/         what the attacker gets, and its breaking points
 
 A line of a .jsonl file is on the disk before anything relies on it. So whatever crashes,
 what is in there happened.

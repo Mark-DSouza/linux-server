@@ -13,7 +13,7 @@ LOADTEST = "/usr/local/lib/homeserver-loadtest/loadtest"
 UNIT = "homeserver-loadtest"
 # How long a login may take, in seconds. After that it counts as missed.
 LOGIN = 30
-# The clean-up on the server keeps trying for 5 minutes for each thing it can't remove.
+# The clean-up on the server keeps trying for 10 minutes, and systemd ends it after 15.
 CLEAN_UP = 20 * 60
 
 
@@ -42,14 +42,14 @@ class Server:
     def __init__(self, address):
         self.address = address
 
-    def login(self, command, limit):
+    def login(self, command, limit, stdin=""):
         """Run a command on the server with a new login: what `call` returns."""
         return call(["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", f"ConnectTimeout={LOGIN}",
-                     "-o", "ServerAliveInterval=15", self.address, command], limit)
+                     "-o", "ServerAliveInterval=15", self.address, command], limit, stdin)
 
-    def ask(self, command, limit=60):
+    def ask(self, command, limit=60, stdin=""):
         """The status and output of a command. NoAnswerError if the server wasn't reached or was too slow."""
-        status, out, err = self.login(command, limit)
+        status, out, err = self.login(command, limit, stdin)
         # 255 is ssh's own.
         if status in (None, 255):
             raise NoAnswerError(last_line(err))
@@ -70,14 +70,23 @@ class Server:
         """What a login of the probe asks: next to no work, and different after each restart."""
         return self.login("cat /proc/sys/kernel/random/boot_id", LOGIN)
 
-    def attack_is_over(self):
+    def loadtest(self, command, settings):
+        """`loadtest check` or `start` on the server. Why it refuses, or None."""
+        status, out = self.ask(f"{LOADTEST} {command}", 180, json.dumps(settings))
+        return out.strip() or f"loadtest {command} failed" if status else None
+
+    def load_is_over(self):
         _, state = self.ask(f"systemctl is-active {UNIT}", LOGIN)
         return state.split()[:1] in (["inactive"], ["failed"], ["unknown"], ["deactivating"])
 
     def logins(self, seconds):
-        """The logins that the attack on the server has made (roles/loadtest, tests/attack.py), or None if they aren't there yet."""
-        status, out = self.keep_asking("cat /run/homeserver-loadtest/attack.json", seconds)
+        """The logins that the server has made (homeserver-loadtest/tests/overload.py), or None if they aren't there yet."""
+        status, out = self.keep_asking("cat /run/homeserver-loadtest/overload.json", seconds)
         return json.loads(out) if status == 0 else None
+
+    def begin(self):
+        """Tell the server that the load may begin."""
+        self.ask("touch /run/homeserver-loadtest/overload-begin")
 
     def health(self):
         """The health line's result, from a check that runs now."""
@@ -86,13 +95,13 @@ class Server:
             raise NoAnswerError(f"homeserver-health: {last_line(out)}")
         return json.loads(out)
 
-    def results(self, session_id):
-        """What the attack on the server has measured, or None."""
+    def results(self, overload_id):
+        """What the server has measured, or None."""
         folder = "/var/lib/homeserver-loadtest/results"
-        status, out = self.ask(f"cat $(grep -l {shlex.quote(session_id)} {folder}/*-attack.json) </dev/null")
+        status, out = self.ask(f"cat $(grep -l {shlex.quote(overload_id)} {folder}/*-overload.json) </dev/null")
         if status or not out:
             return None
-        self.ask(f"rm -f {folder}/*-attack.json {folder}/*-attack.md")
+        self.ask(f"rm -f {folder}/*-overload.json {folder}/*-overload.md")
         return json.loads(out)
 
 

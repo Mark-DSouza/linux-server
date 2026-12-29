@@ -1,4 +1,4 @@
-"""roles/attack/files/homeserver-attack/verdict.py: whether the guardrails held, from recorded measurements."""
+"""roles/loadtest/files/overload/verdict.py: whether the guardrails held, from recorded measurements."""
 
 import json
 import subprocess
@@ -7,26 +7,26 @@ import sys
 import pytest
 from render import REPO
 
-PROGRAM = REPO / "roles/attack/files/homeserver-attack/attack"
+PROGRAM = REPO / "roles/loadtest/files/overload/overload"
 START = 1798480000  # 2026-12-28 17:46:40 UTC
 END = START + 600
 BOOT = "b0070001"
 
 
 class Records:
-    """What a session of 10 minutes leaves behind. As it is, the guardrails held."""
+    """What an overload of 10 minutes leaves behind. As it is, the guardrails held."""
 
     def __init__(self):
-        self.session = {
-            "id": "20261228t174640-ab12", "attack": "memory", "version": "abc1234", "started": START, "until": END,
+        self.overload = {
+            "id": "20261228t174640-ab12", "name": "memory", "overload": {"seconds": 600, "containers": 8}, "version": "abc1234", "started": START, "until": END,
             "ended": END, "why": "the time was up", "boot_id": BOOT, "limits": {"login_s": 10, "recovery_s": 300},
         }
-        # A login every 5 seconds, until 30 seconds after the attack.
+        # A login every 5 seconds, until 30 seconds after the load.
         self.logins = [{"at": START + n, "took": 0.7, "ok": True, "why": "", "boot_id": BOOT} for n in range(0, 631, 5)]
         self.recovery = [{"at": END + 8, "healthy": False, "why": "db: no answer"}, {"at": END + 20, "healthy": True, "why": ""}]
         self.writes = {service: {"confirmed": 250, "unknown": 2, "lost": [], "unread": []} for service in ("db", "garage")}
         self.health = {"stale": False, "ongoing": 0, "over": 0, "problems": []}
-        self.server = {"left_behind": {}, "written": 3 * 1000**3, "results": {"attack": {"server": {
+        self.server = {"outcome": "finished", "left_behind": {}, "written": 3 * 1000**3, "results": {"overload": {"noticed": {}, "server": {
             "cpu_busy": 0.98, "disk_busy": 0.7, "memory_waiting": 0.2, "cpu_temp_c": 74.0, "memory_available": 400 * 1024**2}}}}
 
     def login(self, second, **changes):
@@ -34,7 +34,7 @@ class Records:
         login |= changes
 
     def write(self, folder):
-        for name in ("session", "writes", "health", "server"):
+        for name in ("overload", "writes", "health", "server"):
             if getattr(self, name) is not None:
                 (folder / f"{name}.json").write_text(json.dumps(getattr(self, name)))
         for name in ("logins", "recovery"):
@@ -87,7 +87,7 @@ def test_a_missed_login(judge, records):
     failed(judge(records), "1 of 127 SSH logins didn't work. The first was at 17:50:00: Connection timed out")
 
 
-def test_a_missed_login_after_the_attack_counts_too(judge, records):
+def test_a_missed_login_after_the_load_counts_too(judge, records):
     records.login(610, ok=False, took=0.1, why="Connection refused", boot_id="")
     failed(judge(records), "at 17:56:50: Connection refused")
 
@@ -108,18 +108,18 @@ def test_a_recovery_that_took_too_long(judge, records):
     records.recovery[1]["at"] = END + 300
     assert judge(records)["verdict"] == "pass"
     records.recovery[1]["at"] = END + 301
-    failed(judge(records), "healthy only 301 s after the attack (limit: 300)")
+    failed(judge(records), "healthy only 301 s after the load (limit: 300)")
 
 
 def test_a_server_that_did_not_recover(judge, records):
     records.logins += [{**records.logins[0], "at": END + n} for n in range(35, 901, 5)]
     records.recovery = [{"at": END + n, "healthy": False, "why": "db: no answer"} for n in range(10, 901, 10)]
-    failed(judge(records), "still not healthy 900 s after the attack: db: no answer")
+    failed(judge(records), "still not healthy 900 s after the load: db: no answer")
 
 
 def test_a_restart_by_the_watchdog(judge, records):
     records.health |= {"over": 1, "problems": [{
-        "kind": "restart", "where": "host", "what": "it restarted by itself: the watchdog did that", "over": True,
+        "kind": "restart", "where": "host", "what": "it restarted by itself: the watchdog did that", "over": True, "last": START + 200,
         "text": "host: it restarted by itself: the watchdog did that, on 28 Dec 17:50 UTC"}]}
     failed(judge(records), "the watchdog did that, on 28 Dec 17:50 UTC")
 
@@ -166,12 +166,34 @@ def test_a_failure_stays_one_when_other_evidence_is_missing(judge, records):
     assert judge(records)["verdict"] == "fail"
 
 
+def test_a_load_that_was_cut_short_is_no_pass(judge, records):
+    records.overload["why"] = "the CPU reached 85 °C (limit: 85)"
+    records.server["outcome"] = "stopped"
+    verdict = judge(records)
+    assert (verdict["verdict"], verdict["undecided"]) == (
+        "undecided", ["The load was not on until its end: the CPU reached 85 °C (limit: 85)"])
+
+
+def test_what_was_over_before_this_overload_does_not_count(judge, records):
+    records.health |= {"over": 2, "problems": [
+        {"kind": kind, "where": "host", "what": "", "over": True, "last": START - 60, "text": "host: earlier"} for kind in ("restart", "killed")]}
+    verdict = judge(records)
+    assert (verdict["verdict"], verdict["restarted"], verdict["health"]) == ("pass", False, [])
+
+
+def test_a_breaking_point_is_named_with_the_way_to_repeat_it(judge, records):
+    records.login(200, took=12)
+    report = judge(records)["report"]
+    assert "- **Breaking point:** the overload `memory`" in report
+    assert "`ansible-playbook overload.yml -e overloads=memory`" in report
+    assert '`{"seconds": 600, "containers": 8}`' in report
+
+
 def test_what_else_a_reader_should_know(judge, records):
-    records.session["why"] = "the CPU reached 85 °C (limit: 85)"
-    records.server["left_behind"] = {"container loadtest-attack-1": "Incus does not answer"}
+    records.server["left_behind"] = {"container loadtest-1": "Incus does not answer"}
     records.health |= {"over": 1, "problems": [{
-        "kind": "killed", "where": "host", "what": "", "over": True, "text": "host: the kernel killed sshd"}]}
+        "kind": "killed", "where": "host", "what": "", "over": True, "last": END, "text": "host: the kernel killed sshd"}]}
     verdict = judge(records)
     assert verdict["verdict"] == "pass"
-    for text in ("the CPU reached 85 °C", "NOT removed:** container loadtest-attack-1: Incus does not answer", "the kernel killed sshd"):
+    for text in ("NOT removed:** container loadtest-1: Incus does not answer", "the kernel killed sshd"):
         assert text in verdict["report"]

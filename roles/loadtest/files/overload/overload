@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""attack run | stop <sessions> <server> <seconds> | verdict <session>   (roles/attack)
+"""overload run | stop <sessions> <server> <seconds> | verdict <folder>   (roles/loadtest)
 
-Runs in WSL, as the user, and needs only Python, ssh and curl, and the clients that the other
-roles have installed there.
+Runs in WSL, as the user, and needs only Python, ssh and curl, and the psql that the database role
+installs there.
 
-run       reads the settings (JSON) from stdin. The server's part of the attack has to run already.
-          Hands the logins to the attacker, measures until the attack is over and the server has
-          recovered, cleans up and judges. Exits with 0 for a pass, 1 for a fail, 2 for undecided,
-          3 if something is left on the server, and 4 if there was no session.
+run       reads the settings (JSON) from stdin. Runs the overloads one after another. For each it
+          starts the load on the server (homeserver-loadtest/tests/overload.py), measures until that
+          is over and the server has recovered, cleans up and judges. Exits with 0 if all of them
+          passed, 1 if one failed, 2 if one is undecided or didn't run, 3 if something is left on
+          the server, and 4 if there was no session.
 stop      ends the session, also one that was cut off, and removes what it created. Gives up on a
           server that can't be reached for so many seconds, and says so.
-verdict   judges the records of a session again.
+verdict   judges the records of one overload again.
 """
 
 import json
@@ -26,8 +27,7 @@ EXIT = {"pass": 0, "fail": 1, "undecided": 2}
 
 def main(command=None, *arguments):
     if command == "run" and not arguments:
-        judged, clean = session.run(json.load(sys.stdin))
-        return EXIT[judged] if clean else 3
+        return session.run(json.load(sys.stdin))
     if command == "stop" and len(arguments) == 3:
         return 0 if session.stop(Path(arguments[0]).expanduser(), arguments[1], int(arguments[2])) else 3
     if command == "verdict" and len(arguments) == 1:
