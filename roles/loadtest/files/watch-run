@@ -13,7 +13,7 @@ every=${WATCH_EVERY:-5}
 # this gives up. It doesn't log in while WSL does something, so that the logins and the
 # load aren't in each other's way: that has to end before loadtest_ssh_silent_limit_s.
 limit=30
-work_limit=100
+work_limit=90
 give_up=${WATCH_GIVE_UP:-600}
 
 now() { echo "${EPOCHREALTIME//[.,]/}"; } # in microseconds
