@@ -3,8 +3,10 @@
 # that loadtest.yml works and cleans up, and nothing about speed.
 # - A normal run of all tests leaves results in WSL.
 # - A run that is stopped while it puts load on db, or on garage, ends with the
-#   results so far.
-# - A run whose program is killed is cleaned up by systemd.
+#   results so far. So does one that is stopped during a backup with everything under
+#   load. The backup goes on, and the repository stays healthy.
+# - A run whose program is killed, also while it launches containers, is cleaned up by
+#   systemd.
 # - A run that loses WSL stops by itself. Its results can be fetched later.
 # Each time everything the test created is gone, and nothing else changed, also not
 # what has a name like the test's own.
@@ -17,7 +19,8 @@ postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
 # A run at any time of day, on a disk of any size.
 short=(-e loadtest_during_backup=true -e loadtest_disk_free_limit_gib=2 -e loadtest_step_seconds=4 -e loadtest_host_seconds=2
   -e loadtest_disk_mib=64 -e loadtest_db_scale=1 -e "loadtest_db_clients=1,2" -e "loadtest_garage_connections=1,2"
-  -e loadtest_garage_small_count=50 -e loadtest_garage_large_kib=2048 -e loadtest_garage_large_count=8)
+  -e loadtest_garage_small_count=50 -e loadtest_garage_large_kib=2048 -e loadtest_garage_large_count=8
+  -e loadtest_combined_seconds=4 -e loadtest_combined_clients=2 -e loadtest_combined_connections=2 -e loadtest_wsl_mib=8)
 load_test() { # load_test <name> <ansible-playbook arguments>...
   playbook "$1" loadtest.yml "${short[@]}" -e loadtest_results_dir="$results/$1" "${@:2}"
 }
@@ -47,6 +50,17 @@ db_load_is_on() { [ "$(postgres "select count(*) from pg_stat_activity where use
 # The server sees the processes in its containers.
 garage_load_is_on() { pgrep -x wrk >/dev/null; }
 disk_load_is_on() { pgrep -x fio >/dev/null; }
+launched() { ~/.local/bin/incus list homeserver: --format=csv --columns=n '^loadtest-2' | wc -l; }
+containers_are_launched() { [ "$(launched)" -ge 2 ]; }
+backup_state() { in_db systemctl show --property=ActiveState --value pgbackrest-backup.service; }
+backup_under_load() { [ "$(backup_state)" = activating ] && garage_load_is_on; }
+backup_is_over() { [ "$(backup_state)" != activating ]; }
+repository_is_healthy() { # repository_is_healthy <when> <how many backups>
+  in_db runuser -u postgres -- pgbackrest --stanza=main check || fail "$1: pgBackRest finds a problem with the repository"
+  expect "$1: the backup is in the repository" "$2" "$(backups | wc -l)"
+  expect "$1: the backup's service hasn't failed" success \
+    "$(in_db systemctl show --property=Result --value pgbackrest-backup.service)"
+}
 family() { # family <process>: it and everything it started
   local child
   echo "$1"
@@ -67,9 +81,14 @@ postgres "create database loadtest_mine"
 garage CreateBucket '{"globalAlias": "loadtest-mine"}' >/dev/null
 echo mine | tests/target/s3 wsl s3 cp - s3://general/loadtest-mine
 before=$(things)
+backups_before=$(backups | wc -l)
 
 echo "--- A normal run of all tests"
-load_test normal || fail "The load test failed"
+# Two containers of this size fit in what db, garage and loadtest-mine leave of the
+# container total, and a third doesn't.
+total=$(~/.local/bin/incus project get homeserver:default limits.memory)
+cap=$(((${total%MiB} - 512 - 256 - 256) / 2 - 64))
+load_test normal -e "loadtest_containers_memory=${cap}MiB" || fail "The load test failed"
 nothing_left "a normal run"
 expect "it finished" finished "$(result normal .outcome)"
 expect "both steps did work on db and took time" "1 true true true
@@ -85,6 +104,22 @@ memory true
 network true" "$(result normal '.results | to_entries[] | select(.value.figures) | "\(.key) \(.value.figures | length > 0 and all(.figure > 0))"' | sort)"
 expect "the disk was measured on the host and in the pool" "host 4
 pool 4" "$(result normal '.results.disk.figures | group_by(.where)[] | "\(.[0].where) \(length)"')"
+expect "two containers fit" "2 the container total has no room for another one" \
+  "$(result normal '.results.containers | "\(.launches | length) \(.ended)"')"
+expect "their launches and memory were measured" true \
+  "$(result normal '.results.containers.launches | all(.launch_s > 0 and .ready_s >= .launch_s and .memory > 1000000)')"
+expect "everything together did work, next to each service alone" "6 true true" "$(result normal '.results.combined.figures
+  | "\(group_by(.what) | length) \(group_by(.what) | all(map(.where) == ["service alone", "combined run"])) \(all(.figure > 0))"')"
+expect "a backup finished under load" "finished 6 true" "$(result normal '.results.backup
+  | "\(.backup.state) \([.figures[] | select(.where == "run during a backup")] | length) \(.backup.made.seconds > 0)"')"
+repository_is_healthy "a normal run" $((backups_before + 1))
+expect "WSL measured the network and used db and garage" "download from garage
+network alone
+network alone
+network alone
+read in db
+upload to garage
+write in db" "$(result normal '.results.wsl.figures[] | select(.figure > 0) | .where' | sort)"
 expect "the server was measured" true "$(result normal '.results.db.steps[1].server | .cpu_busy > 0 and .memory_available > 0 and .disk_written > 0')"
 expect "the SSH logins were timed" true "$(result normal '[.results.db.steps[].server.ssh_login_s] | max > 0')"
 grep -q "Saturation point" "$results"/normal/*.md || fail "There is nothing to read in the results"
@@ -102,6 +137,27 @@ for service in db garage; do
   wait "$waiting" || { cat "$TARGET_STATE/waiting.log"; fail "The playbook that waited for the test failed"; }
   expect "the results say so" "stopped: it was told to stop" "$(result "stopped-$service" '"\(.outcome): \(.why)"')"
 done
+
+echo "--- A run is stopped during a backup, with everything under load"
+# With more data, so that the backup takes a while.
+load_test stopped-backup -e loadtest_tests=backup -e loadtest_db_scale=20 -e loadtest_combined_seconds=15 \
+  >"$TARGET_STATE/waiting.log" 2>&1 &
+waiting=$!
+wait_until "a backup runs under load" backup_under_load
+playbook stop loadtest.yml --tags stop || fail "The stop failed"
+nothing_left "a run stopped during a backup"
+wait "$waiting" || { cat "$TARGET_STATE/waiting.log"; fail "The playbook that waited for the test failed"; }
+expect "the results say so" "stopped: it was told to stop" "$(result stopped-backup '"\(.outcome): \(.why)"')"
+wait_until "the backup has ended by itself" backup_is_over
+repository_is_healthy "a run stopped during a backup" $((backups_before + 2))
+
+echo "--- The program is killed while it launches containers"
+load_test killed-containers -e loadtest_tests=containers >"$TARGET_STATE/waiting.log" 2>&1 &
+waiting=$!
+wait_until "there are containers" containers_are_launched
+sudo systemctl kill --kill-whom=main --signal=KILL "$unit"
+if wait "$waiting"; then fail "The playbook succeeded although the test was killed"; fi
+nothing_left "a run that was killed while it launched containers"
 
 echo "--- The program is killed while it puts load on garage"
 load_test killed -e loadtest_tests=garage -e loadtest_step_seconds=300 >"$TARGET_STATE/waiting.log" 2>&1 &
