@@ -117,7 +117,9 @@ launch() {
   incus launch images:ubuntu/26.04 "homeserver:$1" --config security.nesting=true "${@:2}" </dev/null &
   launches+=($!)
 }
+# Not at the same time for the first one: both would store the same image, and one fails.
 launch other
+wait "${launches[0]}" || fail "A container was not launched"
 launch large --config "limits.memory=${cap}MiB"
 for launched in "${launches[@]}"; do wait "$launched" || fail "A container was not launched"; done
 for instance in other large; do

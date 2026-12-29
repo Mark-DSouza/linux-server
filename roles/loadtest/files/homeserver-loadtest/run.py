@@ -166,10 +166,10 @@ class Run:
         self.guard.check()
         return output
 
-    def create(self, kind, name, make, **details):
+    def create(self, kind, name, make, keep=False, **details):
         """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS,
-        and `details` what its class needs."""
-        created.create(kind, name, self.id, make, **details)
+        and `details` what its class needs. With `keep` it's gone only after `loadtest stop`, or when the next test starts."""
+        created.create(kind, name, self.id, make, keep, **details)
 
     def remove(self, kind, name):
         """Remove something that `create` made, before the test ends."""

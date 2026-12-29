@@ -1,0 +1,16 @@
+# Push homeserver past its saturation point, and judge whether the guardrails held:
+#   ansible-playbook overload.yml                       # all overloads: about 50 minutes
+#   ansible-playbook overload.yml -e overloads=memory   # one or some of them
+#   ansible-playbook overload.yml --tags stop           # stop, from another terminal
+#
+# Only in a session that the owner agreed to, with the owner near the laptop. On purpose
+# not part of site.yml. See "Overload tests" in README.md.
+- name: Overload homeserver
+  hosts: homeserver
+  # A stop must also work on a server that is too busy for this.
+  gather_facts: false
+  tasks:
+    - name: Overload tests
+      ansible.builtin.import_role:
+        name: loadtest
+        tasks_from: overload.yml

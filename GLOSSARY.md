@@ -12,6 +12,10 @@ _Avoid_: Limit, maximum, capacity
 The load at which something fails: errors, a killed process, a hang, or lost access.
 _Avoid_: Limit, crash point
 
+**Overload**:
+A fixed load past the saturation point, put on `homeserver` on purpose to see whether the guardrails hold. It ends with a verdict: pass, fail or undecided.
+_Avoid_: Attack, stress test
+
 **Guardrail**:
 A setting that keeps a known breaking point from being reached in production, or keeps the failure from spreading.
 _Avoid_: Limit, safeguard, protection

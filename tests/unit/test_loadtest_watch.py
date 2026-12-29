@@ -146,12 +146,14 @@ def test_the_load_from_wsl_ends_with_the_playbook(watch, tmp_path):
     env = os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "WATCH_EVERY": "0.1", "PSQL": str(tmp_path / "psql")}
     until = time.monotonic() + 20
     with subprocess.Popen([playbook], cwd=tmp_path, env=env, stderr=subprocess.DEVNULL) as process:
-        while not (tmp_path / "load").exists() or not (tmp_path / "load").read_text().strip():
-            assert time.monotonic() < until, "the load doesn't start"
-            time.sleep(0.05)
-        load = Path(f"/proc/{(tmp_path / 'load').read_text().strip()}")
-        assert load.exists()
-        process.kill()
+        try:
+            while not (tmp_path / "load").exists() or not (tmp_path / "load").read_text().strip():
+                assert time.monotonic() < until, "the load doesn't start"
+                time.sleep(0.05)
+            load = Path(f"/proc/{(tmp_path / 'load').read_text().strip()}")
+            assert load.exists()
+        finally:
+            process.kill()  # also when the test fails, or it would wait for it for ever
     while load.exists():
         assert time.monotonic() < until, "the load goes on alone"
         time.sleep(0.05)

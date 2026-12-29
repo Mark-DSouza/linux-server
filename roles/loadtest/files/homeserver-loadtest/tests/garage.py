@@ -22,17 +22,17 @@ def admin(run, endpoint, **payload):
 
 
 @functools.cache
-def scratch(run):
-    """Create the scratch bucket, which all tests of a run share."""
+def scratch(run, suffix="", keep=False):
+    """Create the scratch bucket, which all tests of a run share. For `suffix` and `keep` see db.login."""
     settings = run.settings["garage"]
-    name = f"loadtest-{run.id}"
+    name = f"loadtest-{run.id}{suffix}"
     key, secret = f"GK{secrets.token_hex(12)}", secrets.token_hex(32)
-    run.create("garage_key", key, lambda: admin(run, "ImportKey", accessKeyId=key, secretAccessKey=secret, name=name),
-               container=settings["container"])
+    run.create("garage_key", key, lambda: admin(run, "ImportKey", accessKeyId=key, secretAccessKey=secret, name=f"loadtest-{run.id}"),
+               keep, container=settings["container"])
     run.create("bucket", name, lambda: admin(
         run, "CreateBucket", globalAlias=name,
         localAlias={"accessKeyId": key, "alias": name, "allow": {"read": True, "write": True, "owner": True}}),
-        container=settings["container"], endpoint=settings["endpoint"], region=settings["region"], key=key)
+        keep, container=settings["container"], endpoint=settings["endpoint"], region=settings["region"], key=key)
     return S3(settings["endpoint"], settings["region"], name, key, secret)
 
 

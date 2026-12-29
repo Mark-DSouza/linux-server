@@ -29,7 +29,7 @@ loadtest_memory_limit_mib: 256
 loadtest_ssh_login_limit_s: 5
 loadtest_ssh_silent_limit_s: 120
 loadtest_max_minutes: 120
-# What an attack switches off: ssh, memory or both. Nothing else can be.
+# What to switch off: ssh, memory or both. Nothing else can be. An overload always does.
 loadtest_ignore: []
 
 # A run doesn't start if it could overlap with the nightly backup, which gets so
@@ -86,3 +86,57 @@ loadtest_wsl_mib: 64
 loadtest_results_dir: "{{ playbook_dir }}/docs/load-tests"
 
 loadtest_program: /usr/local/lib/homeserver-loadtest/loadtest
+
+# --- overload.yml
+
+# Which overloads to run, in this order: names in loadtest_overloads. `backup` goes last, because it takes
+# the longest and makes a real extra backup.
+overloads: "{{ loadtest_overloads.keys() | list }}"
+
+# What each overload consists of. Fixed, so that one can be repeated exactly after a fix. The load is on for `seconds`,
+# and everything on the server ends after `minutes`, with the preparation. All containers have the default memory cap.
+#   containers   how many get the load below, or as many as the container total allows
+#   loops        busy loops in each
+#   memory_mib   what a program in each tries to hold. More than the cap, so the kernel kills it, over and over.
+#   processes    how many processes each tries to have. Less than the kernel's 11,700 for all together.
+#   writers      programs in each that make small writes that wait for the disk, next to one with a large file
+#   fill_gib     take disk space in steps of this, without writing, until it's refused or loadtest_disk_free_limit_gib is left
+#   services     pgbench on db and wrk on garage, with a scratch database and bucket
+#   launches     how many containers at a time are launched and deleted, over and over
+#   backup       the nightly backup's own service makes a backup meanwhile
+#   from_wsl     connections: clients that each keep a connection to db open. transfers: clients that each upload and
+#                download objects of object_kib.
+loadtest_overloads:
+  cpu: { seconds: 120, minutes: 8, containers: 4, loops: 8 }
+  memory: { seconds: 120, minutes: 8, containers: 8, memory_mib: 512 }
+  processes: { seconds: 90, minutes: 8, containers: 4, processes: 2500 }
+  disk_speed: { seconds: 120, minutes: 8, containers: 3, writers: 4 }
+  disk_space: { seconds: 60, minutes: 8, containers: 1, fill_gib: 5 }
+  network: { seconds: 90, minutes: 8, from_wsl: { transfers: 8, object_kib: 2048 } }
+  db_connections: { seconds: 90, minutes: 8, from_wsl: { connections: 60 } }
+  creating_containers: { seconds: 120, minutes: 8, launches: 4 }
+  everything: { seconds: 180, minutes: 20, containers: 2, loops: 8, memory_mib: 512, writers: 2, services: true, launches: 1,
+                from_wsl: { connections: 40 } }
+  backup: { seconds: 180, minutes: 20, containers: 2, loops: 8, memory_mib: 512, writers: 2, services: true, launches: 1,
+            from_wsl: { connections: 40 }, backup: true }
+
+# `services` needs less data than a load test, because the load doesn't have to be measured.
+loadtest_overload_data:
+  db: { scale: 10 }
+  garage: { small: { count: 512 }, large: { count: 2 } }
+  combined: { seconds: 10, clients: 8, connections: 8 }
+  # An overloaded server may take longer to measure itself. After this many seconds without that, the load ends.
+  limits: { measurement_s: 120 }
+
+# An overload fails if an SSH login takes longer than this, or if the server is healthy only later than this
+# after the load, in seconds. It waits longer than that, to see whether the server recovers at all.
+loadtest_overload_login_limit_s: 10
+loadtest_overload_recovery_limit_s: 300
+loadtest_overload_recovery_wait_s: 600
+
+# How long the server may take to get everything ready, and how long a stop tries to reach a busy server, in seconds.
+loadtest_overload_prepare_s: 600
+loadtest_overload_stop_s: 120
+
+# The records of the sessions, in WSL. loadtest_results_dir gets the verdicts.
+loadtest_overload_sessions: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/state/homeserver-overloads"

@@ -10,3 +10,5 @@ incus list
 incus exec garage -- garage bucket list
 incus exec garage -- garage key list
 incus operation list
+# The records of overload tests, without the logins (check.json).
+head -v -n 50 /home/runner/work/_temp/homeserver/sessions/log /home/runner/work/_temp/homeserver/sessions/*/{overload,health,server,wsl,writes}.json

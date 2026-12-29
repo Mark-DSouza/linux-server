@@ -63,7 +63,7 @@
     stdin: "{{ lookup('ansible.builtin.template', 'preseed.yaml.j2') }}"
   when: >-
     incus_preseed is changed or incus_pool_show.rc != 0
-    or limits_now | combine(incus_default_limits) != limits_now
+    or limits_now | combine(incus_default_config) != limits_now
   changed_when: true
 
 - name: Set the container total

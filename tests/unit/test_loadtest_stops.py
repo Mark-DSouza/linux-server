@@ -64,7 +64,7 @@ def test_nothing_else_ends_it(tmp_path):
     together(tmp_path, GOES_ON, run)
 
 
-def test_an_attack_ignores_slow_logins_and_low_memory_only(server):
+def test_an_overload_ignores_slow_logins_and_low_memory_only(server):
     server.settings["ignore"] = ["ssh", "memory"]
     server.measure(*slow(20, 30, 30), {**CALM, "ssh_silent_s": 999, "memory_available": 0})
     assert server.run()["outcome"] == "finished", server.output

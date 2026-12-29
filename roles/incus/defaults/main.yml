@@ -13,7 +13,11 @@ incus_container_total: >-
 # percentage without a time is only a weight: a container can use an idle CPU
 # completely. limits.cpu.priority doesn't help here, because on cgroup v2 Incus makes
 # weights of 90 to 100 of it.
-incus_default_limits:
+# boot.autorestart: at the memory cap, the kernel sometimes kills a container's own
+# systemd, and then the whole container ends. Incus starts it again, up to 10 times in
+# a minute. One that was stopped with `incus stop` stays stopped.
+incus_default_config:
+  boot.autorestart: "true"
   limits.memory: "{{ incus_default_memory }}"
   limits.processes: "{{ incus_default_processes | string }}"
   limits.cpu.allowance: "{{ incus_default_cpu_weight }}%"

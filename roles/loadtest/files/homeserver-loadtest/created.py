@@ -56,7 +56,9 @@ class Container:
     def mark(name):
         # Incus goes on creating a container when its client is gone.
         for operation in json.loads(ask("incus", "operation", "list", "--format=json")) or []:
-            if operation["description"].startswith("Creating") and name in json.dumps(operation["resources"]):
+            # It lists one for a few seconds after its end too. Below 200 it is still busy.
+            names = [path.split("?")[0].rsplit("/", 1)[-1] for path in (operation["resources"] or {}).get("instances") or []]
+            if operation["description"].startswith("Creating") and operation["status_code"] < 200 and name in names:
                 raise NotRemovedError("Incus is still creating it")
         found = [i for i in json.loads(ask("incus", "list", "--format=json")) if i["name"] == name]
         return found[0]["config"].get(MARK, "") if found else None
@@ -175,18 +177,23 @@ KINDS = {
 
 # --- The list
 
-def create(kind, name, test, make, **details):
-    """Write it down and create it with make(), unless something with that name is already there."""
+def create(kind, name, test, make, keep=False, **details):
+    """Write it down and create it with make(), unless something with that name is already there.
+
+    With `keep` it survives the end of the test, for whoever still has to look at it. `loadtest stop`, or the start
+    of the next test, removes it.
+    """
     if KINDS[kind].mark(name, **details) is not None:
         raise RuntimeError(f"There already is a {kind} {name}")
     with state.CREATED.open("a") as file:
-        file.write(json.dumps([kind, name, test, details]) + "\n")
+        file.write(json.dumps([kind, name, test, details, keep]) + "\n")
         file.flush()
         os.fsync(file.fileno())
     make()
 
 
-def _remove(kind, name, test, details):
+def _remove(line):
+    kind, name, test, details, *_ = json.loads(line)
     mark = KINDS[kind].mark(name, **details)
     if mark == test:
         KINDS[kind].remove(name, **details)
@@ -208,7 +215,7 @@ def _remove_each(lines):
                 now = time.monotonic()
                 _deadline = now + (end - now) / (len(left) - number)
                 try:
-                    _remove(*json.loads(line))
+                    _remove(line)
                     left[line] = None
                 except NoTimeError as error:
                     # An earlier attempt may know more.
@@ -254,11 +261,19 @@ def remove(kind, name):
     _keep(other for other in lines if other != line)
 
 
-def remove_all():
-    """Remove everything on the list: first the containers, which use the rest, then the newest first. What could not be removed stays on it, and is returned with why."""
+def _is_kept(line):
+    return any(json.loads(line)[4:])
+
+
+def remove_all(keep=False):
+    """Remove everything on the list: first the containers, which use the rest, then the newest first. What could not be removed stays on it, and is returned with why.
+
+    So does, with `keep`, what was created to be kept, but that isn't returned.
+    """
     lines = _lines()
-    newest_first = lines[::-1]
+    kept = [line for line in lines if keep and _is_kept(line)]
+    newest_first = [line for line in reversed(lines) if line not in kept]
     left = _remove_each(sorted(newest_first, key=lambda line: json.loads(line)[0] != "container"))
     if state.CREATED.exists():
-        _keep(line for line in lines if line in left)
+        _keep(line for line in lines if line in left or line in kept)
     return {_what(line): why for line, why in left.items()}

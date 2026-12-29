@@ -11,11 +11,11 @@ echo 'create_main_cluster = false' >/etc/postgresql-common/createcluster.d/loadt
 """
 
 
-def admin(run, statements, **options):
-    """Run SQL in the db container as the superuser."""
+def admin(run, statements, name=None, **options):
+    """Run SQL in the db container as the superuser. `name` is the database that it creates, for the clean-up."""
     return run.command(
         "incus", "exec", run.settings["db"]["container"], "--", "runuser", "-u", "postgres", "--",
-        "env", f"PGAPPNAME={database(run)}", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", stdin=statements, **options).strip()
+        "env", f"PGAPPNAME={name or database(run)}", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", stdin=statements, **options).strip()
 
 
 def database(run):
@@ -36,17 +36,18 @@ def read_log(lines):
 
 
 @functools.cache
-def login(run):
-    """Create the scratch database, empty, and return what a client needs to use it."""
-    name = database(run)
+def login(run, suffix="", keep=False):
+    """Create the scratch database, empty, and return what a client needs to use it. One with a `suffix` is another one,
+    and with `keep` it survives the end of the test (see Run.create)."""
+    name = f"{database(run)}{suffix.replace('-', '_')}"
     password = secrets.token_hex(16)
     settings = run.settings["db"]
     # `finish`: it takes a moment, and a half finished one is hard to find again.
     run.create("db_login", name, lambda: admin(
         run, f"begin; create role \"{name}\" login password '{password}'; comment on role \"{name}\" is '{run.id}'; commit;",
-        finish=True), container=settings["container"])
-    run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', finish=True),
-               container=settings["container"])
+        name, finish=True), keep, container=settings["container"])
+    run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', name, finish=True),
+               keep, container=settings["container"])
     return {"host": settings["address"], "port": settings["port"], "database": name, "user": name, "password": password}
 
 

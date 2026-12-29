@@ -26,6 +26,7 @@ docs/adr/                       why some things are the way they are
 site.yml                        applies the roles in order (base → host_reserve → tailscale → incus → garage → database → pgbackrest → health)
 verify.yml                      acceptance checks, run from WSL against the live server
 loadtest.yml                    load tests, only when you ask for them (see Load tests)
+overload.yml                    overload tests, only in an agreed session (see Overload tests)
 roles/<name>/                   one role per layer
 ```
 
@@ -129,7 +130,7 @@ tests/check static/shell       # one check
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
 - **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of the playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, what stops the purge, adopting an existing Postgres cluster, restarting a container without harming its data, what the host reserve sets, the default container limits and the container total, which watchdog driver is used, which Postgres settings aren't in use yet, what the health line says, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, what stops the purge, adopting an existing Postgres cluster, restarting a container without harming its data, what the host reserve sets, the default container limits and the container total, which watchdog driver is used, which Postgres settings aren't in use yet, what the health line says, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), the verdict on an overload and what a session does when something goes wrong (with recorded measurements and a made-up server), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -148,6 +149,7 @@ A push takes about 20 minutes. The repo is public, so the minutes are free. A ne
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
 | `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. The [host reserve](#who-goes-first) under load: new logins stay quick while the containers use all of the CPU or the whole container total, and the CPU is shared by priority. The [health line](#health-line) reports real failures, until they are solved or acknowledged. |
 | `loadtest` | [Load tests](#load-tests) of a few seconds work, and clean up after a normal, a stopped, a killed and a cut-off run. The container count ends at the container total. A backup under load succeeds, and one whose test is stopped goes on and leaves the repository healthy. |
+| `overload` | [Overload tests](#overload-tests) of a few seconds: containers that take too much memory, disk space or processes, more clients than `db` takes, and everything at once during a backup. Each ends in a pass and cleans up. A session is refused while the health line reports a problem, can be stopped, and ends by itself when WSL is gone. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, `db` gets its other limits without a restart, a new backup succeeds, and a further run changes nothing. |
 
@@ -157,7 +159,7 @@ The `upgrade` job starts from `main`, or on `main` from its previous commit (`te
 
 ### When a run fails
 
-1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `loadtest`, `e2e`, `upgrade`.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `loadtest`, `overload`, `e2e`, `upgrade`.
 2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
 3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
 4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
@@ -235,7 +237,7 @@ Except for `wsl`, the load comes from a temporary container on the server, so th
 | Less than 256 MiB of memory is available | `loadtest_memory_limit_mib` |
 | It takes more than 120 minutes | `loadtest_max_minutes` |
 
-- An attack session can switch off the conditions for SSH and memory (`-e loadtest_ignore=ssh,memory`), but no others.
+- [Overload tests](#overload-tests) switch off the conditions for SSH and memory (`loadtest_ignore`). No others can be switched off.
 - WSL logs in every few seconds during a test. That's how the logins are timed, and it's also a sign of life: if you press Ctrl-C, or WSL or the network goes away, the test stops within about 2 minutes.
 - What the tests have written in total is counted in `/var/lib/homeserver-loadtest/written` on the server. It includes what everything else writes during a test. To allow more, raise the limit with `-e`.
 - **Near the nightly backup** a test doesn't start: from 2 hours before it until an hour after its start, or while a backup runs. `-e loadtest_during_backup=true` starts it anyway.
@@ -248,6 +250,62 @@ The scratch database and its login, the scratch bucket and its key, the containe
 - **WAL archive:** what a test writes to `db` also goes to the WAL archive in Garage, and stays there until the backups it belongs to expire, up to about two weeks. Until then it takes disk space, and a point-in-time restore over that period replays it.
 - **Garage** frees the disk space of deleted and replaced objects about 10 minutes later.
 - The program itself stays in `/usr/local/lib/homeserver-loadtest`, so that a stop always works. Its log: `journalctl -u homeserver-loadtest`.
+
+## Overload tests
+
+`overload.yml` pushes the server past its saturation point in ten known ways, and judges each time whether the **guardrails** held. The overloads are fixed, so one that failed can be repeated exactly after a fix.
+
+**Only run it in a session that you agreed to, while you are near the laptop.** The server gets slow, `db` and `garage` may restart, and if the guardrails fail the watchdog may restart the server. If that fails too, someone has to press the power button.
+
+```bash
+ansible-playbook overload.yml                              # all of them: about 50 minutes
+ansible-playbook overload.yml -e overloads=memory,cpu      # one or some of them
+ansible-playbook overload.yml --tags stop                  # stop, from another terminal
+tail -F ~/.local/state/homeserver-overloads/log            # what it is doing now
+```
+
+A session doesn't start while the [health line](#health-line) reports a problem, also one that is over and not acknowledged, or if it could overlap with the nightly backup: at most from 1 hour after it until 104 minutes before it. The last overload makes a real extra backup, so it doesn't run when the nightly one would be a full one (Sunday).
+
+| Overload | What it does | Takes about | Writes about |
+|---|---|---|---|
+| `cpu` | 4 containers with 8 busy loops each | 4 minutes | - |
+| `memory` | As many containers as the container total allows, at most 8. A program in each takes more memory than its cap, is killed, and starts again | 5 minutes | - |
+| `processes` | 4 containers that each try to have 2500 processes | 4 minutes | - |
+| `disk_speed` | 3 containers with small writes that wait for the disk, and a large file that is written and read | 4 minutes | 2 to 5 GB |
+| `disk_space` | A container takes disk space until it's refused, or until 20 GiB is left in the Incus pool. It only reserves the space, so it writes nothing | 3 minutes | - |
+| `network` | 8 clients in WSL upload and download objects | 4 minutes | 0.5 GB |
+| `db_connections` | 60 clients in WSL, where `db` takes 30 | 4 minutes | - |
+| `creating_containers` | 4 at a time are launched and deleted, over and over | 4 minutes | 1 GB |
+| `everything` | Containers that overload the CPU, memory and disk, load on `db` and `garage`, more clients than `db` takes, and containers launched and deleted | 8 minutes | 3 to 5 GB |
+| `backup` | The same during a backup | 10 minutes | 3 to 5 GB |
+
+Together about 50 minutes and 10 to 17 GB, which counts towards the 100 GB of all load tests. These numbers are estimates until the first session. The exact settings are `loadtest_overloads` in `roles/loadtest/defaults/main.yml`.
+
+**The load stays within the rules for any workload.** It runs in containers with the default memory cap, without privileges or raised limits, or comes from WSL with a scratch login. Nothing writes to the host's own filesystem, and SSH, firewall and network settings aren't touched.
+
+### The verdict
+
+An overload **passes** if all of these hold, and **fails** if one doesn't:
+
+- A new SSH login worked within 10 seconds, every time. WSL tries one every 5 seconds, until the server has recovered. One that can't connect counts as missed.
+- No confirmed write is lost. WSL writes to `db` and `garage` every second, records each one that was confirmed, and compares them afterwards. A write without an answer doesn't count, because it may be there or not.
+- Everything is healthy within 5 minutes after the load, without help: the health line has no ongoing problem, and both services confirm writes.
+- The server didn't restart. A restart by the watchdog is a fail.
+
+It's **undecided** if nothing failed but the evidence has a hole: the load was cut short, no login was tried for a minute, or the writes couldn't be read back. `db` and `garage` may get slow, refuse clients or restart. That isn't a fail, and the results list it.
+
+After a fail the next overload still runs, unless the server restarted, didn't recover, or something couldn't be removed.
+
+The results go to `docs/load-tests/`: one file per session with all verdicts next to each other, and one per overload with the measurements, the settings and the command to repeat it. The playbook fails if not every overload passed.
+
+### How it ends
+
+- **By itself:** each load has a fixed time, and the server ends and removes everything after at most 8 minutes (20 for `everything` and `backup`), also when WSL is gone.
+- **For the laptop's sake:** at 85 °C, at 100 GB written by all load tests, or with less than 20 GiB free on the server. Slow SSH and low memory don't stop it, because they are what it tests.
+- **`--tags stop`** ends the load, waits for the clean-up and judges what there is. It keeps trying for 2 minutes on a busy server. If it couldn't reach the server it says so, and the load there still ends by itself.
+- **If a session was cut off,** its last writes and scratch data are kept, so that they can be compared. `--tags stop` does that and removes them. No other session starts before.
+
+After a session, acknowledge what the health line lists (`homeserver-health ack`): killed programs in the containers of an overload are expected.
 
 ## Access
 
@@ -439,7 +497,7 @@ Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from
 
 ### Conventions and memory budget
 
-The laptop has 3.0 GiB of usable RAM, so:
+The laptop has 3.3 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
 - **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
@@ -454,10 +512,11 @@ Containers can't take the memory that the host needs:
 | `garage_memory` | 256 MiB | Cap of `garage`. |
 | `incus_default_memory` | 256 MiB | Cap of a container launched without one. |
 
-- The **container total** is the usable RAM minus the host reserve. With 3046 MiB of RAM that is 2022 MiB, of which `db` and `garage` take 768 MiB, so 1254 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
-- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2022MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
+- The **container total** is the usable RAM minus the host reserve. With 3366 MiB of RAM that is 2342 MiB, of which `db` and `garage` take 768 MiB, so 1574 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
+- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2342MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
 - Ask for a larger cap with `incus launch images:ubuntu/24.04 web --config limits.memory=512MiB`, or `incus config set web limits.memory=512MiB` later. Use a size, not a percentage: Incus can't add those up.
 - A process that takes too much is killed inside its own container. A container with a cap gets no swap.
+- Now and then the kernel then also kills the container's own systemd, and the whole container ends. Incus starts it again within seconds (`boot.autorestart` in the default profile), up to 10 times in a minute. After `incus stop` it stays stopped.
 - A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
 - If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
 

@@ -42,6 +42,11 @@ def make_backup(run):
     return ""
 
 
+def note_under_load():
+    with UNDER_LOAD.open("a") as file:
+        file.write(f"{time.time():.0f}\n")
+
+
 def to_compare_with(backup, others):
     """Of the same type and without load, the one that copied about as much."""
     under_load = [float(line) for line in UNDER_LOAD.read_text().split()] if UNDER_LOAD.exists() else []
@@ -70,8 +75,7 @@ def run(run):
     run.save()
     began = time.monotonic()
     if settings["load"]:
-        with UNDER_LOAD.open("a") as file:
-            file.write(f"{time.time():.0f}\n")
+        note_under_load()
     failed = None
     with ThreadPoolExecutor() as pool:
         service = pool.submit(make_backup, run)
