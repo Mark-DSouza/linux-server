@@ -33,6 +33,8 @@ def lines(results):
         yield from ["", f"## {result['title']}", ""]
         if result.get("steps"):
             yield from ramp(result)
+        elif result.get("figures"):
+            yield from figures(result["figures"])
         else:
             yield "The test ended before the first measurement."
 
@@ -61,6 +63,30 @@ def ramp(result):
                f"{server['memory_available'] / MIB:.0f}", known(server["cpu_temp_c"]), known(server["ssh_login_s"]),
                f"{server['disk_written'] / GB:.2f}"]
         yield f"| {' | '.join(map(str, row))} |"
+
+
+def figures(measured):
+    """Results of Run.figure."""
+    first = {}
+    for figure in measured:
+        other = first.setdefault(figure["what"], figure)
+        if other is not figure and other["figure"]:
+            share = figure["figure"] / other["figure"]
+            yield f"- **{figure['what']}:** the {figure['where']} does {share:.0%} of what the {other['where']} does."
+    if len(first) < len(measured):
+        yield ""
+    head = ["", "where", "result", "average / 95% within (ms)", "CPU busy", "disk busy", "waiting for memory", "memory available (MiB)",
+            "CPU (°C)", "written (GB)"]
+    yield f"| {' | '.join(head)} |"
+    yield "|---|---|" + "---:|" * (len(head) - 2)
+    for figure in measured:
+        server = figure["server"]
+        times = figure.get("response_ms")
+        row = [figure["what"], figure["where"] or "-", f"{figure['figure']:.10g} {figure['unit']}",
+               f"{times['average']:g} / {times['p95']:g}" if times else "-",
+               f"{server['cpu_busy']:.0%}", f"{server['disk_busy']:.0%}", f"{server['memory_waiting']:.0%}",
+               f"{server['memory_available'] / MIB:.0f}", known(server["cpu_temp_c"]), f"{server['disk_written'] / GB:.2f}"]
+        yield f"| {' | '.join(row)} |"
 
 
 def known(number):

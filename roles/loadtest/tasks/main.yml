@@ -29,6 +29,7 @@
       max_minutes: "{{ loadtest_max_minutes | int }}"
       # A runner in CI has no sensor.
       require_temperature: "{{ laptop_hardware | bool }}"
+      host_seconds: "{{ loadtest_host_seconds | int }}"
       step_seconds: "{{ loadtest_step_seconds | int }}"
       gain: "{{ loadtest_gain | float }}"
       limits:
@@ -47,6 +48,21 @@
       container:
         image: "{{ loadtest_image }}"
         memory: "{{ loadtest_memory }}"
+      disk:
+        mib: "{{ loadtest_disk_mib | int }}"
+      garage:
+        container: "{{ garage_instance }}"
+        endpoint: "{{ garage_s3_endpoint }}"
+        region: "{{ garage_s3_region }}"
+        connections: >-
+          {{ loadtest_garage_connections.split(',') | map('int') | list if loadtest_garage_connections is string
+             else loadtest_garage_connections }}
+        small:
+          kib: "{{ loadtest_garage_small_kib | int }}"
+          count: "{{ loadtest_garage_small_count | int }}"
+        large:
+          kib: "{{ loadtest_garage_large_kib | int }}"
+          count: "{{ loadtest_garage_large_count | int }}"
       db:
         container: "{{ db_instance }}"
         address: "{{ db_address }}"

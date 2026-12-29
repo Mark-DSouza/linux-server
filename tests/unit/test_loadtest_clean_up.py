@@ -1,6 +1,7 @@
 """roles/loadtest/files/homeserver-loadtest: nothing of a load test is left, and nothing else is touched."""
 
 import json
+import re
 import shutil
 import signal
 
@@ -16,15 +17,22 @@ def server(tmp_path):
 # The commands during which a run ends, by a text in them: each that creates something, and some that only use it. A stop
 # doesn't cut off the first two: see test_a_stop_waits_for_what_has_to_finish.
 ENDS = {
-    "stopped": ["launch", "apt-get", "--initialize", "--client=2"],
-    "fails": ["create role", "create database", "launch", "pgpass", "--initialize", "--client=2"],
-    "killed": ["create role", "create database", "launch", "--client=2"],
+    ("db", "stopped"): ["launch", "apt-get", "--initialize", "--client=2"],
+    ("db", "fails"): ["create role", "create database", "launch", "pgpass", "--initialize", "--client=2"],
+    ("db", "killed"): ["create role", "create database", "launch", "--client=2"],
+    ("disk", "stopped"): ["device add", "--rw=write"],
+    ("disk", "fails"): ["device add", "--rw=randwrite"],
+    ("disk", "killed"): ["--rw=write"],
+    ("garage", "stopped"): ["apt-get", "--connections=2"],
+    ("garage", "fails"): ["ImportKey", "CreateBucket", "launch", "--connections=2"],
+    ("garage", "killed"): ["ImportKey", "CreateBucket", "--connections=2"],
 }
 
 
 def test_nothing_is_left_wherever_a_run_ends(tmp_path):
     def end(server, case):
-        moment, how = case
+        test, moment, how = case
+        server.settings["tests"] = [test]
         server.set("fail" if how == "fails" else "hang", moment)
         number, result = {"stopped": (signal.SIGTERM, "success"), "killed": (signal.SIGKILL, "signal"), "fails": (None, "exit-code")}[how]
         results = server.run(number, result)
@@ -34,7 +42,7 @@ def test_nothing_is_left_wherever_a_run_ends(tmp_path):
         why = {"stopped": "it was told to stop", "fails": "fake failure", "killed": "without saying why (systemd: signal)"}[how]
         assert why in results["why"], case
 
-    together(tmp_path, [(moment, how) for how, moments in ENDS.items() for moment in moments], end)
+    together(tmp_path, [(test, moment, how) for (test, how), moments in ENDS.items() for moment in moments], end)
 
 
 def test_a_stop_waits_for_what_has_to_finish(server):
@@ -78,6 +86,29 @@ def test_what_can_not_be_removed_is_reported_and_removed_later(server):
     assert server.things() == server.before
 
 
+def test_the_key_stays_as_long_as_its_bucket(server):
+    """The key shows whose bucket it is, so a later clean-up needs it."""
+    server.settings["tests"] = ["db", "garage"]
+    server.set("hang", "--connections=2")
+    server.set("no-drop")
+    [bucket, _, _, key] = sorted(server.run(signal.SIGTERM)["left_behind"].items())
+    assert bucket[0].startswith("bucket loadtest-2")
+    assert "BucketNotEmpty" in bucket[1]
+    assert key[1] == "its bucket is still there"
+    server.clear("no-drop")
+    assert server.call("stop").returncode == 0
+    assert server.things() == server.before
+
+
+def test_the_load_stops_before_anything_is_removed(server):
+    """Otherwise more objects would arrive while the bucket is emptied. Here `db` launched the container before the bucket was there."""
+    server.settings["tests"] = ["db", "garage"]
+    server.set("hang", "--connections=2")
+    server.run(signal.SIGKILL, "signal")
+    assert re.findall(r"^Removed the (\w+)", server.output, re.MULTILINE) == ["container", "bucket", "garage_key", "database", "db_login"]
+    assert server.things() == server.before
+
+
 def test_the_clean_up_waits_for_postgres(server):
     server.set("hang", "--client=1")
     server.begin(until_it_hangs=True)
@@ -94,15 +125,21 @@ def test_something_else_with_the_same_name_is_left_alone(server):
     assert run.returncode == 0
     test = json.loads((server.root / "var/lib/homeserver-loadtest/current.json").read_text())[0]["id"]
     name = f"loadtest_{test.replace('-', '_')}"
-    created = [["db_login", name, test], ["database", name, test], ["container", f"loadtest-{test}", test]]
+    key = "GK03"
+    created = [
+        ["container", f"loadtest-{test}", test, {}], ["db_login", name, test, {}], ["database", name, test, {}], ["garage_key", key, test, {}],
+        ["bucket", f"loadtest-{test}", test, {"endpoint": server.settings["garage"]["endpoint"], "region": "garage", "key": key}]]
     server.set("var/lib/homeserver-loadtest/created", "".join(json.dumps(c) + "\n" for c in created))
     server.set(f"containers/loadtest-{test}", "")
     server.set(f"databases/{name}", "app")
     server.set(f"logins/{name}", "somebody's")
+    server.set(f"keys/{key}", "somebody's")
+    server.set(f"buckets/loadtest-{test}", "GK01")
+    server.set(f"objects/loadtest-{test}_mine", "mine")
     before = server.things()
     stopped = server.call("stop")
     assert stopped.returncode == 0, stopped.stdout
-    assert stopped.stdout.count("this test didn't create it") == 3
+    assert stopped.stdout.count("this test didn't create it") == 5
     assert server.things() == before
 
 

@@ -3,6 +3,7 @@
 Everything here ends with Stopped as soon as a stop condition is met or somebody stops the test.
 """
 
+import contextlib
 import json
 import subprocess
 import tempfile
@@ -14,6 +15,12 @@ import created
 import state
 from saturation import is_saturated, saturation
 from stop_conditions import StopConditions
+
+INSTALL = """
+export DEBIAN_FRONTEND=noninteractive
+tries=0
+until apt-get -qq update; do tries=$((tries + 1)); [ "$tries" -lt 10 ]; sleep 5; done
+apt-get -qq -o DPkg::Lock::Timeout=300 install --no-install-recommends """
 
 
 class Stopped(Exception):
@@ -116,6 +123,7 @@ class Run:
         self.id = settings["id"]
         self.guard = Guard(settings)
         self._results = results
+        self._load_container = None
 
     def save(self):
         self._results["written"] = self.guard.written
@@ -151,13 +159,22 @@ class Run:
         self.guard.check()
         return output
 
-    def create(self, kind, name, make):
-        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS."""
-        created.create(kind, name, self.id, make)
+    def create(self, kind, name, make, **details):
+        """Create something that has to be gone after the test: make() does it. `kind` is one of created.KINDS,
+        and `details` what its class needs."""
+        created.create(kind, name, self.id, make, **details)
 
-    def load_container(self, install):
-        """Launch a temporary container and run the shell script `install` in it. Its name."""
-        name = f"loadtest-{self.id}"
+    def load_container(self, packages, before=""):
+        """The temporary container that makes the load, with these Ubuntu packages. Its name.
+
+        All tests of a run share it: the first one launches it. `before` is a shell script to run before the installation.
+        """
+        if not self._load_container:
+            self._load_container = self._launch(f"loadtest-{self.id}")
+        self.inside(self._load_container, f"{before}{INSTALL}{packages} >/dev/null")
+        return self._load_container
+
+    def _launch(self, name):
         settings = self.settings["container"]
         self.create("container", name, lambda: self.command(
             "incus", "launch", settings["image"], name, "--ephemeral",
@@ -165,12 +182,25 @@ class Run:
             # Ubuntu 26.04's systemd needs it in a container.
             "--config", "security.nesting=true"))
         self.inside(name, "for try in $(seq 60); do getent hosts archive.ubuntu.com && exit; sleep 1; done; exit 1")
-        self.inside(name, install)
         return name
 
     def inside(self, container, script, stdin="", finish=False):
         """Run a shell script in a container and return its output."""
         return self.command("incus", "exec", container, "--", "sh", "-ec", script, stdin=stdin, finish=finish)
+
+    @contextlib.contextmanager
+    def figure(self, result, what, where=""):
+        """Measure one thing: `with run.figure(..) as figure: figure |= {"figure": .., "unit": .., "response_ms": {..}}`.
+
+        It is added to result["figures"] together with what the server did meanwhile. `response_ms` is optional.
+        The report compares figures with the same `what` and another `where`.
+        """
+        figure = {"what": what, "where": where}
+        mark = self.guard.mark()
+        yield figure
+        figure["server"] = self.guard.since(mark)
+        result["figures"].append(figure)
+        self.save()
 
     def ramp(self, result, loads, step):
         """Raise the load until more load adds no more work.

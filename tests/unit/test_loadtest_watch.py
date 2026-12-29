@@ -1,8 +1,10 @@
 """roles/loadtest/files/watch-run: waits in WSL for a load test, and tells the server how long each SSH login takes."""
 
+import json
 import os
 import re
 import subprocess
+import time
 
 import pytest
 from render import REPO
@@ -14,18 +16,26 @@ WATCH = REPO / "roles/loadtest/files/watch-run"
 def watch(tmp_path):
     """watch(*logins): the result of a run in which ssh behaves like this, one after another, and what the server was told.
 
-    A login is the unit's state, `refused`, or `slow`: active, but after a second.
+    A login is the unit's state, `refused`, `slow` (active, but after a second), `network` (a test wants
+    it measured, for 1 second in each direction) or `no-network` (the same, but it can't be).
     """
     def watch(*logins, **env):
         (tmp_path / "logins").write_text("\n".join(logins) + "\n")
         (tmp_path / "ssh").write_text(f"""#!/bin/sh
 cd {tmp_path}
+case $* in
+  *ssh-login*) ;;
+  # What measure-network does on the server, and its answer.
+  *) for command; do :; done; exec bash -c "$(printf %s "$command" | sed 's|/run/homeserver-loadtest|{tmp_path}|g')" ;;
+esac
 printf '%s\\n' "$*" >>calls
 login=$(head -n 1 logins)
 [ "$(wc -l <logins)" -eq 1 ] || sed -i 1d logins
 case $login in
   refused) echo "ssh: connect to host homeserver port 22: Network is unreachable" >&2; exit 255 ;;
   slow) sleep 1; echo active ;;
+  network) printf 'active\\n1\\n' ;;
+  no-network) printf 'active\\nnonsense\\n' ;;
   *) echo "$login"; [ "$login" = active ] || exit 3 ;;
 esac
 """)
@@ -56,6 +66,44 @@ def test_a_login_that_failed_counts_as_a_very_slow_one(watch):
     run, told = watch("active", "refused", "active", "inactive")
     assert run.returncode == 0
     assert told[2] == "30"
+
+
+def test_it_measures_the_network_when_a_test_wants_it(watch, tmp_path):
+    run, told = watch("network", "active", "inactive")
+    assert run.returncode == 0, run.stderr
+    assert len(told) == 3
+    measured = json.loads((tmp_path / "network-measured").read_text())
+    assert 0 < measured["delay_ms"]["average"] < 100
+    assert measured["delay_ms"]["average"] <= 2 * measured["delay_ms"]["p95"]
+    # This machine talks to itself.
+    assert measured["to_server_mbit"] > 100
+    assert measured["to_wsl_mbit"] > 100
+
+
+def test_a_network_that_can_not_be_measured_gives_an_empty_answer(watch, tmp_path):
+    run, _ = watch("no-network", "inactive")
+    assert run.returncode == 0
+    assert (tmp_path / "network-measured").read_text().strip() == ""
+
+
+def test_it_ends_with_the_playbook_it_belongs_to(watch, tmp_path):
+    """Ansible runs it in a session of its own, so it survives a closed terminal or a killed ansible-playbook."""
+    run, _ = watch("inactive")
+    assert run.returncode == 0
+    (tmp_path / "logins").write_text("active\n")
+    playbook = tmp_path / "ansible-playbook"
+    playbook.write_text(f"#!/bin/bash\nsetsid bash -c '{WATCH} root@homeserver; echo $? >ended' & wait\n")
+    playbook.chmod(0o755)
+    with subprocess.Popen([playbook], cwd=tmp_path, env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "WATCH_EVERY": "0.1"},
+                          stderr=subprocess.DEVNULL) as process:
+        time.sleep(1)
+        assert not (tmp_path / "ended").exists()
+        process.kill()
+    until = time.monotonic() + 20
+    while not (tmp_path / "ended").exists() or not (tmp_path / "ended").read_text():
+        assert time.monotonic() < until, "it goes on alone"
+        time.sleep(0.05)
+    assert (tmp_path / "ended").read_text() == "1\n"
 
 
 def test_it_gives_up_when_the_server_stays_away(watch):

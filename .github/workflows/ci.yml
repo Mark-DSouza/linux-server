@@ -120,6 +120,17 @@ jobs:
         with:
           test: tests/integration/backup
 
+  loadtest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-target
+        with:
+          test: tests/integration/loadtest
+
   e2e:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -164,6 +175,7 @@ jobs:
       - garage
       - database
       - backup
+      - loadtest
       - e2e
       - upgrade
     runs-on: ubuntu-26.04
