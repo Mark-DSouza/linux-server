@@ -2,9 +2,14 @@
 #   ansible-playbook loadtest.yml -e loadtest_step_seconds=120
 
 # Which tests to run, in this order. Each is a file in files/homeserver-loadtest/tests.
-loadtest_tests: [db]
+loadtest_tests: [cpu, memory, disk, network, garage, db]
 
-# A test raises the load step by step. A step that does less than loadtest_gain
+# How long each measurement of the host takes: the tests cpu, memory, disk and
+# network. Below 50, because WSL doesn't log in while it measures the network in
+# both directions (see loadtest_ssh_silent_limit_s).
+loadtest_host_seconds: 30
+
+# `db` and `garage` raise the load step by step. A step that does less than loadtest_gain
 # (0.1 is 10%) more work than the best before it adds nothing. After two of those
 # in a row it is clear where the saturation point was.
 loadtest_step_seconds: 60
@@ -20,7 +25,7 @@ loadtest_memory_limit_mib: 256
 # second also ends a run that has lost WSL.
 loadtest_ssh_login_limit_s: 5
 loadtest_ssh_silent_limit_s: 120
-loadtest_max_minutes: 60
+loadtest_max_minutes: 90
 # What an attack switches off: ssh, memory or both. Nothing else can be.
 loadtest_ignore: []
 
@@ -38,6 +43,18 @@ loadtest_memory: 256MiB
 loadtest_db_scale: 40
 loadtest_db_reads_per_write: 3
 loadtest_db_clients: [1, 2, 3, 4, 6, 8, 12, 16, 24]
+
+# `disk`: the size of the file on the host's filesystem, and of the one in the pool.
+loadtest_disk_mib: 2048
+
+# `garage`: objects in the scratch bucket, which are uploaded over and over. Together
+# the small ones, and the large ones, are as much as garage has memory for or more, so
+# downloads need the disk too. 8 MiB is a part of a larger upload with the AWS CLI.
+loadtest_garage_small_kib: 128
+loadtest_garage_small_count: 2048
+loadtest_garage_large_kib: 8192
+loadtest_garage_large_count: 64
+loadtest_garage_connections: [1, 2, 4, 8, 16]
 
 # Where the results go in WSL.
 loadtest_results_dir: "{{ playbook_dir }}/docs/load-tests"

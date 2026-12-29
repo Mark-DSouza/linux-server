@@ -4,6 +4,7 @@ test_loadtest_stops.py and test_loadtest_clean_up.py have the rest.
 """
 
 import re
+import signal
 import sys
 
 import pytest
@@ -37,6 +38,81 @@ def test_the_results_are_written_for_reading_too(server):
     assert "**Saturation point:** 4 clients, 300 transactions/s. More clients added no more work." in server.report
     assert "**Ran out:** disk" in server.report
     assert re.search(r"^\| 4 \| 300 \| 2 / 3 \| 40 / 40 \| 5% \| 97% \| 0% \| 2048 \| 57.5 \| 0.7 \| 0.00 \|$", server.report, re.MULTILINE)
+
+
+def test_a_run_finds_the_saturation_points_of_garage(server):
+    server.settings["tests"] = ["garage"]
+    server.all_loads()
+    results = server.run()
+    assert results["outcome"] == "finished", server.output
+    assert list(results["results"]) == ["garage small upload", "garage small download", "garage large upload", "garage large download"]
+    small, large = results["results"]["garage small upload"], results["results"]["garage large download"]
+    assert [step["load"] for step in small["steps"]] == [1, 2, 3, 4, 6, 8]
+    assert (small["saturation"]["load"], small["saturation"]["throughput"]) == (4, 300)
+    # 300 objects of 2 MiB.
+    assert (large["saturation"]["load"], large["saturation"]["throughput"]) == (4, 629.1)
+    assert large["steps"][0]["response_ms"] == {"download": {"average": 20.0, "p95": 35.0}}
+    assert "## Uploads of small objects (1 KiB) to garage" in server.report
+    assert "**Saturation point:** 4 connections, 300 objects/s." in server.report
+    assert "**Saturation point:** 4 connections, 629.1 MB/s." in server.report
+    assert server.things() == server.before
+
+
+def test_a_refused_request_to_garage_fails_the_run(server):
+    server.settings["tests"] = ["garage"]
+    server.set("errors", "3")
+    results = server.run()
+    assert (results["outcome"], results["why"]) == ("failed", "RuntimeError: 3 requests to garage failed")
+    assert server.things() == server.before
+
+
+def test_the_hardware_of_the_host(server):
+    server.settings["tests"] = ["cpu", "disk", "memory", "network"]
+    server.set("network", '{"delay_ms": {"average": 8.1, "p95": 12.5}, "to_server_mbit": 41.5, "to_wsl_mbit": 55.2}')
+    results = server.run()
+    assert results["outcome"] == "finished", server.output
+    figures = {
+        test: [(f["what"], f["where"], f["figure"], f["unit"]) for f in result["figures"]] for test, result in results["results"].items()}
+    assert figures["cpu"] == [("1 thread", "", 100.5, "events/s"), ("4 threads", "", 400.5, "events/s")]
+    assert figures["memory"] == [
+        ("Reading, 1 thread", "", 1000, "MiB/s"), ("Reading, 4 threads", "", 4000, "MiB/s"),
+        ("Writing, 1 thread", "", 1000, "MiB/s"), ("Writing, 4 threads", "", 4000, "MiB/s"),
+    ]
+    assert figures["disk"] == [
+        ("Large sequential writes", "host", 104.9, "MB/s"), ("Large sequential writes", "pool", 52.4, "MB/s"),
+        ("Large sequential reads", "host", 104.9, "MB/s"), ("Large sequential reads", "pool", 52.4, "MB/s"),
+        ("Small random reads", "host", 100, "reads/s"), ("Small random reads", "pool", 50, "reads/s"),
+        ("Small random writes", "host", 100, "writes/s"), ("Small random writes", "pool", 50, "writes/s"),
+    ]
+    assert figures["network"] == [
+        ("Delay, there and back", "", 8.1, "ms"), ("From WSL to the server", "", 41.5, "Mbit/s"), ("From the server to WSL", "", 55.2, "Mbit/s")]
+    assert results["results"]["disk"]["figures"][7]["response_ms"] == {"average": 11.0, "p95": 25.0}
+    assert "- **Small random writes:** the pool does 50% of what the host does." in server.report
+    assert re.search(r"^\| Small random writes \| pool \| 50 writes/s \| 11 / 25 \| 5% \| 7% \| 0% \| 2048 \| 57.5 \| 0.00 \|$", server.report, re.MULTILINE)
+    # One container for all of them.
+    assert sum(call.startswith("launch") for call in server.calls()) == 1
+    assert server.things() == server.before
+
+
+def test_the_disk_test_can_only_write_a_file_of_its_own(server):
+    server.settings["tests"] = ["disk"]
+    server.set("hang", "--rw=write")
+    server.begin(until_it_hangs=True)
+    [file] = (server.root / "var/lib/homeserver-loadtest").glob("disk-*")
+    assert file.stat().st_size == 1024**2
+    server.finish(signal.SIGTERM)
+    calls = " ".join(server.calls())
+    assert f"device add loadtest-{file.name.removeprefix('disk-')} host-disk disk source={file} path=/mnt/host-disk" in calls
+    # The shell counts 512 bytes.
+    assert calls.count("ulimit -f 2048 ") == calls.count("fio --name") == 1
+    assert not file.exists()
+
+
+def test_a_network_that_wsl_can_not_measure_fails_the_run(server):
+    server.settings["tests"] = ["network"]
+    server.set("network", "")
+    results = server.run()
+    assert (results["outcome"], results["why"]) == ("failed", "RuntimeError: WSL could not measure the network")
 
 
 RAN_OUT = [
@@ -117,7 +193,7 @@ def test_stop_stops_the_unit(server):
 
 
 def test_an_unknown_test_is_refused(server):
-    for tests, why in ((["nonsense"], "There is no load test 'nonsense'. There are: db"), ([], "No load test was chosen")):
+    for tests, why in ((["nonsense"], "There is no load test 'nonsense'. There are: cpu, db, disk, garage, memory, network"), ([], "No load test was chosen")):
         server.settings["tests"] = tests
         refused = server.call("start")
         assert refused.returncode == 1

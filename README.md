@@ -146,7 +146,8 @@ A push takes about 20 minutes. The repo is public, so the minutes are free. A ne
 | `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory, or runs a fork bomb, harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. The [host reserve](#who-goes-first) under load: new logins stay quick while the containers use all of the CPU or the whole container total, and the CPU is shared by priority. A load test of a few seconds works, and cleans up after a normal, a stopped, a killed and a cut-off run. The [health line](#health-line) reports real failures, until they are solved or acknowledged. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. The [host reserve](#who-goes-first) under load: new logins stay quick while the containers use all of the CPU or the whole container total, and the CPU is shared by priority. The [health line](#health-line) reports real failures, until they are solved or acknowledged. |
+| `loadtest` | [Load tests](#load-tests) of a few seconds work, and clean up after a normal, a stopped, a killed and a cut-off run. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
 | `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, `db` gets its other limits without a restart, a new backup succeeds, and a further run changes nothing. |
 
@@ -156,7 +157,7 @@ The `upgrade` job starts from `main`, or on `main` from its previous commit (`te
 
 ### When a run fails
 
-1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `loadtest`, `e2e`, `upgrade`.
 2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
 3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
 4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
@@ -186,19 +187,24 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 
 ## Load tests
 
-`loadtest.yml` puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. It's never part of `site.yml`, and the server gets slow while it runs.
+`loadtest.yml` measures what the hardware can do, then puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. It's never part of `site.yml`, and the server gets slow while it runs.
 
 ```bash
-ansible-playbook loadtest.yml                  # run the tests: about 20 minutes
+ansible-playbook loadtest.yml                  # run all tests: about 45 minutes
 ansible-playbook loadtest.yml --tags stop      # stop a running test, from another terminal
 ansible-playbook loadtest.yml --tags results   # fetch the results of a test that lost its connection
 ```
 
 The results go to `docs/load-tests/` in this repo, as `<date>-<time>-<tests>.md` for reading and `.json` with everything that was measured. Commit the ones you want to keep.
 
+- **`cpu`, `memory`, `disk`, `network`:** what the host's hardware can do, one at a time and 30 seconds for each measurement.
+  - `cpu` and `memory` use `sysbench`, with one thread and with one for each core. The memory test uses 32 MiB, inside the capped load container.
+  - `disk` uses `fio`: large sequential and small random reads and writes, past all caches. It does the same on the host's filesystem and in the Incus pool, which is a file on that filesystem, so the difference is the cost of the pool. On the host it can only write to one file of 2 GiB (`loadtest_disk_mib`), which gets its full size at the start.
+  - `network` measures the delay between the server and WSL, and the speed in both directions, over SSH. It shows the Wi-Fi and Tailscale together. WSL does the measuring, so it only works while the playbook runs.
+- **`garage`:** uploads, then downloads, of small objects (128 KiB) and of large ones (8 MiB) with `wrk`, on a scratch bucket in the real `garage`. Each step has more connections and works like a step of `db`. The scratch bucket holds about 800 MB, and uploads replace its objects over and over.
 - **`db`:** mixed reads and writes (three to one) with `pgbench`, on a scratch database of about 600 MB in the real `db`. Each step has more clients, takes a minute, and gives the throughput and the response times. The test ends after two steps in a row that did less than 10% more work than the best before them. The results name the resource that ran out there: CPU, disk or memory.
 
-The load comes from a temporary container on the server, so the Wi-Fi doesn't count. Choose the tests with `-e loadtest_tests=db`. The other settings are in `roles/loadtest/defaults/main.yml`, for example `-e loadtest_step_seconds=120`.
+The load comes from a temporary container on the server, so the Wi-Fi doesn't count. Choose the tests with, for example, `-e loadtest_tests=garage,db`. The other settings are in `roles/loadtest/defaults/main.yml`, for example `-e loadtest_step_seconds=120`.
 
 ### When a test stops by itself
 
@@ -209,18 +215,19 @@ The load comes from a temporary container on the server, so the Wi-Fi doesn't co
 | Less than 20 GiB of disk space is free | `loadtest_disk_free_limit_gib` |
 | Two SSH logins in a row take 5 seconds or more, or there is none for 2 minutes | `loadtest_ssh_login_limit_s`, `loadtest_ssh_silent_limit_s` |
 | Less than 256 MiB of memory is available | `loadtest_memory_limit_mib` |
-| It takes more than an hour | `loadtest_max_minutes` |
+| It takes more than 90 minutes | `loadtest_max_minutes` |
 
 - An attack session can switch off the conditions for SSH and memory (`-e loadtest_ignore=ssh,memory`), but no others.
 - WSL logs in every few seconds during a test. That's how the logins are timed, and it's also a sign of life: if you press Ctrl-C, or WSL or the network goes away, the test stops within about 2 minutes.
 - What the tests have written in total is counted in `/var/lib/homeserver-loadtest/written` on the server. It includes what everything else writes during a test. To allow more, raise the limit with `-e`.
-- **Near the nightly backup** a test doesn't start: from an hour before it until an hour after its start, or while a backup runs. `-e loadtest_during_backup=true` starts it anyway.
+- **Near the nightly backup** a test doesn't start: from 90 minutes before it until an hour after its start, or while a backup runs. `-e loadtest_during_backup=true` starts it anyway.
 
 ### What a test leaves behind
 
-The scratch database, its login and the load container (all named `loadtest…`) are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases and containers aren't touched. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
+The scratch database and its login, the scratch bucket and its key, the load container (all named `loadtest…`) and the file for the disk test are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases, buckets and containers aren't touched. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
 
 - **WAL archive:** what a test writes to `db` also goes to the WAL archive in Garage, and stays there until the backups it belongs to expire, up to about two weeks. Until then it takes disk space, and a point-in-time restore over that period replays it.
+- **Garage** frees the disk space of deleted and replaced objects about 10 minutes later.
 - The program itself stays in `/usr/local/lib/homeserver-loadtest`, so that a stop always works. Its log: `journalctl -u homeserver-loadtest`.
 
 ## Access

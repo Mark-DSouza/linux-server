@@ -11,7 +11,7 @@ ROOT = Path(os.environ.get("LOADTEST_ROOT", "/"))
 STATE = ROOT / "var/lib/homeserver-loadtest"
 # The settings and results of the test that runs, until its clean-up.
 CURRENT = STATE / "current.json"
-# What it created, or was about to: one [kind, name, id] per line. See created.py.
+# What it created, or was about to: one [kind, name, id, details] per line. See created.py.
 CREATED = STATE / "created"
 # What all tests so far have written to the disk, in bytes.
 WRITTEN = STATE / "written"
@@ -19,6 +19,9 @@ WRITTEN = STATE / "written"
 RESULTS = STATE / "results"
 # How long the last SSH login from WSL took, in seconds. WSL writes it with each new login.
 LOGIN = ROOT / "run/homeserver-loadtest/ssh-login"
+# Seconds for each direction, while tests/network.py waits for WSL to measure the network, and the answer.
+NETWORK_WANTED = LOGIN.with_name("network-wanted")
+NETWORK_MEASURED = LOGIN.with_name("network-measured")
 
 
 def now():

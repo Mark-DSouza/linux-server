@@ -97,6 +97,8 @@ def start():
     # From here on, WSL has to log in now and then: see stop_conditions.py.
     state.LOGIN.parent.mkdir(parents=True, exist_ok=True)
     state.LOGIN.write_text("")
+    # Of a test that was cut off.
+    state.NETWORK_WANTED.unlink(missing_ok=True)
     properties = {
         "Type": "exec",
         # A stop asks only `run` to end. It ends the commands that it started.

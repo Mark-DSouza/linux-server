@@ -4,13 +4,9 @@ import re
 import secrets
 
 # Ubuntu has pgbench in the server's package. The container needs no server of its own.
-INSTALL = """
-export DEBIAN_FRONTEND=noninteractive
+NO_SERVER = """
 mkdir -p /etc/postgresql-common/createcluster.d
 echo 'create_main_cluster = false' >/etc/postgresql-common/createcluster.d/loadtest.conf
-tries=0
-until apt-get -qq update; do tries=$((tries + 1)); [ "$tries" -lt 10 ]; sleep 5; done
-apt-get -qq -o DPkg::Lock::Timeout=300 install --no-install-recommends postgresql >/dev/null
 """
 
 
@@ -38,10 +34,10 @@ def read_log(lines):
     }
 
 
-def run(run):
+def prepare(run):
+    """Create the scratch database. Returns load(clients, seconds), which puts load on it and returns what Run.ramp wants."""
     settings = run.settings["db"]
     name = database(run)
-    result = run.result("db", {"title": "Mixed reads and writes on db", "load": "clients", "work": "transactions/s"})
 
     password = secrets.token_hex(16)
     # `finish`: it takes a moment, and a half finished one is hard to find again.
@@ -50,7 +46,7 @@ def run(run):
         finish=True))
     run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', finish=True))
 
-    container = run.load_container(INSTALL)
+    container = run.load_container("postgresql", before=NO_SERVER)
     run.inside(container, "umask 077; cat >/root/.pgpass", stdin=f"*:*:*:*:{password}\n")
     server = f"--host={settings['address']} --port={settings['port']} --username={name}"
     run.inside(container, f"pgbench --initialize --quiet --scale={settings['scale']} {server} {name}")
@@ -60,7 +56,7 @@ def run(run):
                          "(select count(*) from pg_ls_archive_statusdir() where name like '%.ready') end")) > 1:
         run.guard.wait(2)
 
-    def pgbench(clients, seconds):
+    def load(clients, seconds):
         output = run.inside(container, f"""
             rm -f /dev/shm/pgbench.*
             pgbench --client={clients} --jobs={min(clients, 2)} --time={seconds} \
@@ -72,11 +68,18 @@ def run(run):
             "response_ms": read_log(line for line in output.splitlines() if re.fullmatch(r"\d+( \d+){5}", line)),
         }
 
+    return load
+
+
+def run(run):
+    result = run.result("db", {"title": "Mixed reads and writes on db", "load": "clients", "work": "transactions/s"})
+    load = prepare(run)
+    seconds = run.settings["step_seconds"]
     # As many clients as Postgres has connections for, except two for whoever else needs one.
     free = int(admin(run, """
         select current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
           - current_setting('reserved_connections')::int
           - (select count(*) from pg_stat_activity where backend_type = 'client backend') - 2"""))
     # Fill the caches first.
-    pgbench(min(4, free), run.settings["step_seconds"])
-    run.ramp(result, [n for n in settings["clients"] if n <= free], lambda clients: pgbench(clients, run.settings["step_seconds"]))
+    load(min(4, free), seconds)
+    run.ramp(result, [n for n in run.settings["db"]["clients"] if n <= free], lambda clients: load(clients, seconds))
