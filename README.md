@@ -192,21 +192,21 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 `loadtest.yml` measures what the hardware can do, then puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. Last, it shows how the server behaves with everything busy at once. It's never part of `site.yml`, and the server gets slow while it runs.
 
 ```bash
-ansible-playbook loadtest.yml                  # run all tests except backup: about 65 minutes
+ansible-playbook loadtest.yml                  # run all tests except backup: about 75 minutes
 ansible-playbook loadtest.yml --tags stop      # stop a running test, from another terminal
 ansible-playbook loadtest.yml --tags results   # fetch the results of a test that lost its connection
 ```
 
 The results go to `docs/load-tests/` in this repo, as `<date>-<time>-<tests>.md` for reading and `.json` with everything that was measured. Commit the ones you want to keep.
 
-That run takes about 65 minutes and writes 25 to 35 GB to the disk. The test `backup` isn't part of it, because it makes a real extra backup: it only runs when you ask for it by name. All numbers are estimates until the first full run. In parts, for example on different days:
+That run takes about 75 minutes and writes about 30 GB to the disk. The test `backup` isn't part of it, because it makes a real extra backup: it only runs when you ask for it by name. In parts, for example on different days, as measured on 2026-12-29 before the guardrails:
 
 | `-e loadtest_tests=` | Takes about | Writes about |
 |---|---|---|
-| `containers,cpu,memory,disk,network` | 20 minutes | 6 GB |
-| `garage,db` | 35 minutes | 15 to 25 GB |
-| `combined,wsl` | 15 minutes | 6 to 9 GB |
-| `backup`, only by name | 15 minutes | 4 to 6 GB |
+| `containers,cpu,memory,disk,network` | 20 minutes | 7 GB |
+| `garage,db` | 40 minutes | 17 GB |
+| `combined,backup,wsl`, with a backup under load | 35 minutes | 8 GB |
+| `backup` with `-e loadtest_backup_load=false`, to compare with | 7 minutes | 3 GB |
 
 - **`containers`:** how many containers that do nothing fit next to the ones that run already, how long each takes to launch and how much memory it takes. Each has the default memory cap. The test ends when the container total has no room for another one. On a server without a container total it stops while the next one could still use its whole cap and leave 768 MiB available (`loadtest_containers_memory_left_mib`), when one took more than 2 minutes to launch, or after 30. So the same settings work with and without guardrails. All of its containers are deleted before the next test.
 - **`cpu`, `memory`, `disk`, `network`:** what the host's hardware can do, one at a time and 30 seconds for each measurement.
