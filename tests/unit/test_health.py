@@ -113,7 +113,7 @@ def test_a_main_service_that_was_stopped_is_reported_until_it_runs(server, conta
 def test_a_main_service_that_is_not_there_is_reported(server):
     for container in ("db", "garage"):
         server.write(f"{container}/main", "")
-    assert without_time(server.problems()) == ["db: there is no postgresql@*.service", "garage: garage.service isn't running"]
+    assert without_time(server.problems()) == ["db: postgresql@*.service isn't running", "garage: garage.service isn't running"]
 
 
 def test_a_main_service_that_failed_is_reported_once(server):

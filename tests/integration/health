@@ -73,9 +73,10 @@ postgres=postgresql@$(in_db ls /etc/postgresql)-main.service
 # db first, because it archives to garage when it stops.
 in_db systemctl stop "$postgres"
 in_instance garage systemctl stop garage.service
-shows "Postgres was stopped" "^  - db: postgresql@[0-9]+-main\.service isn't running, since [0-9]+ [A-Z]"
+# systemd forgets a stopped postgresql@18-main, and then it is shown as postgresql@*.
+shows "Postgres was stopped" "^  - db: postgresql@([0-9]+-main|\*)\.service isn't running, since [0-9]+ [A-Z]"
 expect "both are listed, and nothing else" "garage: garage.service
-db: $postgres" "$(problems | sed "s/ isn't running.*//")"
+db: postgresql@" "$(problems | sed "s/ isn't running.*//; s/@.*/@/")"
 in_instance garage systemctl start garage.service
 in_db systemctl start "$postgres"
 all_ok "both run again"

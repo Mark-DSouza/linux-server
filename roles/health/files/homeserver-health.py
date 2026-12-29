@@ -291,7 +291,8 @@ class Check:
     def not_running(self, where, main, units):
         """A main service that doesn't run is a problem, also if somebody stopped it or it ended without an error."""
         if not units:
-            self.problem("service", where, f"there is no {main}")
+            # systemd forgets a stopped postgresql@18-main, so its real name isn't known.
+            self.problem("service", where, f"{main} isn't running")
         if any(unit["state"] in RUNNING or unit["failed"] or unit["again"] for unit in units.values()):
             return
         for name, unit in units.items():
