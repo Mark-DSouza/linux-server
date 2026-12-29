@@ -21,6 +21,10 @@ class S3:
         self._key_id = key_id
         self._secret = secret
 
+    def login(self):
+        """What another client needs to use the bucket."""
+        return {"endpoint": self.endpoint, "region": self._region, "bucket": self._bucket, "key_id": self._key_id, "secret": self._secret}
+
     def signed(self, method, name="", **query):
         """The path of a request for one object, or for the bucket, that needs no other login for a day (AWS signature 4)."""
         now = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"

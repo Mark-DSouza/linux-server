@@ -186,9 +186,25 @@ def _remove(kind, name, test, details):
             time.sleep(PATIENCE / 100)
 
 
+def _lines():
+    return state.CREATED.read_text().splitlines() if state.CREATED.exists() else []
+
+
+def _keep(lines):
+    state.replace(state.CREATED, "".join(f"{line}\n" for line in lines))
+
+
+def remove(kind, name):
+    """Remove one thing on the list, while the test goes on."""
+    lines = _lines()
+    [line] = [line for line in lines if json.loads(line)[:2] == [kind, name]]
+    _remove(*json.loads(line))
+    _keep(other for other in lines if other != line)
+
+
 def remove_all():
     """Remove everything on the list: first the containers, which use the rest, then the newest first. What could not be removed stays on it, and is returned with why."""
-    lines = state.CREATED.read_text().splitlines() if state.CREATED.exists() else []
+    lines = _lines()
     left = {}
     kept = set()
     newest_first = lines[::-1]
@@ -200,5 +216,5 @@ def remove_all():
             left[f"{kind} {name}"] = str(error)
             kept.add(line)
     if lines:
-        state.replace(state.CREATED, "".join(f"{line}\n" for line in lines if line in kept))
+        _keep(line for line in lines if line in kept)
     return left

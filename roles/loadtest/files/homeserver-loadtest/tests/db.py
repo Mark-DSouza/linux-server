@@ -1,5 +1,6 @@
 """Mixed reads and writes on a scratch database in the real `db`, with pgbench."""
 
+import functools
 import re
 import secrets
 
@@ -34,27 +35,41 @@ def read_log(lines):
     }
 
 
-def prepare(run):
-    """Create the scratch database. Returns load(clients, seconds), which puts load on it and returns what Run.ramp wants."""
-    settings = run.settings["db"]
+@functools.cache
+def login(run):
+    """Create the scratch database, empty, and return what a client needs to use it."""
     name = database(run)
-
     password = secrets.token_hex(16)
     # `finish`: it takes a moment, and a half finished one is hard to find again.
     run.create("db_login", name, lambda: admin(
         run, f"begin; create role \"{name}\" login password '{password}'; comment on role \"{name}\" is '{run.id}'; commit;",
         finish=True))
     run.create("database", name, lambda: admin(run, f'create database "{name}" owner "{name}"', finish=True))
+    settings = run.settings["db"]
+    return {"host": settings["address"], "port": settings["port"], "database": name, "user": name, "password": password}
+
+
+def wait_for_archive(run):
+    """Wait until the WAL so far is in garage: archiving it is load too."""
+    admin(run, "checkpoint")
+    while int(admin(run, "select case when current_setting('archive_mode') = 'off' then 0 else "
+                         "(select count(*) from pg_ls_archive_statusdir() where name like '%.ready') end")) > 1:
+        run.guard.wait(2)
+
+
+@functools.cache
+def prepare(run):
+    """Fill the scratch database, which all tests of a run share. Returns load(clients, seconds), which puts load on it
+    and returns what Run.ramp wants."""
+    settings = run.settings["db"]
+    name, password = database(run), login(run)["password"]
 
     container = run.load_container("postgresql", before=NO_SERVER)
     run.inside(container, "umask 077; cat >/root/.pgpass", stdin=f"*:*:*:*:{password}\n")
     server = f"--host={settings['address']} --port={settings['port']} --username={name}"
     run.inside(container, f"pgbench --initialize --quiet --scale={settings['scale']} {server} {name}")
-    # Creating the data wrote as much WAL, and archiving it is load too.
-    admin(run, "checkpoint")
-    while int(admin(run, "select case when current_setting('archive_mode') = 'off' then 0 else "
-                         "(select count(*) from pg_ls_archive_statusdir() where name like '%.ready') end")) > 1:
-        run.guard.wait(2)
+    # Creating the data wrote as much WAL.
+    wait_for_archive(run)
 
     def load(clients, seconds):
         output = run.inside(container, f"""

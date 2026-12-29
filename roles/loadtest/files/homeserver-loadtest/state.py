@@ -19,9 +19,9 @@ WRITTEN = STATE / "written"
 RESULTS = STATE / "results"
 # How long the last SSH login from WSL took, in seconds. WSL writes it with each new login.
 LOGIN = ROOT / "run/homeserver-loadtest/ssh-login"
-# Seconds for each direction, while tests/network.py waits for WSL to measure the network, and the answer.
-NETWORK_WANTED = LOGIN.with_name("network-wanted")
-NETWORK_MEASURED = LOGIN.with_name("network-measured")
+# What a test wants WSL to do, and the answer: see Run.ask_wsl.
+WSL_WANTED = LOGIN.with_name("wsl-wanted")
+WSL_ANSWER = LOGIN.with_name("wsl-answer")
 
 
 def now():

@@ -1,5 +1,6 @@
 """Uploads and downloads of small and large objects in a scratch bucket in the real `garage`, with wrk."""
 
+import functools
 import json
 import os
 import re
@@ -20,12 +21,9 @@ def admin(run, endpoint, **payload):
                 stdin=json.dumps(payload), finish=True)
 
 
-def prepare(run):
-    """Create the scratch bucket with its objects.
-
-    Returns load(objects, direction, connections, seconds), which puts load on it and returns what Run.ramp wants.
-    `objects` is small or large, and `direction` upload or download.
-    """
+@functools.cache
+def scratch(run):
+    """Create the scratch bucket, which all tests of a run share."""
     settings = run.settings["garage"]
     name = f"loadtest-{run.id}"
     key, secret = f"GK{secrets.token_hex(12)}", secrets.token_hex(32)
@@ -34,8 +32,18 @@ def prepare(run):
         run, "CreateBucket", globalAlias=name,
         localAlias={"accessKeyId": key, "alias": name, "allow": {"read": True, "write": True, "owner": True}}),
         endpoint=settings["endpoint"], region=settings["region"], key=key)
-    bucket = S3(settings["endpoint"], settings["region"], name, key, secret)
+    return S3(settings["endpoint"], settings["region"], name, key, secret)
 
+
+@functools.cache
+def prepare(run):
+    """Fill the scratch bucket with objects.
+
+    Returns load(objects, direction, connections, seconds), which puts load on it and returns what Run.ramp wants.
+    `objects` is small or large, and `direction` upload or download.
+    """
+    settings = run.settings["garage"]
+    bucket = scratch(run)
     container = run.load_container("wrk")
     run.inside(container, "cat >/root/garage.lua", stdin=Path(__file__).with_suffix(".lua").read_text())
     for objects in ("small", "large"):
