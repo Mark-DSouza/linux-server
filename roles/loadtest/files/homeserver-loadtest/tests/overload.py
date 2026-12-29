@@ -82,8 +82,8 @@ class Overload:
         script = "\n".join(part.format(**self.settings) for setting, part in PARTS.items() if self.settings.get(setting))
         for name in names:
             if script:
-                self.run.inside(name, "cat >/root/load", stdin=f"{script}\nwait\n")
-                parts.append(lambda name=name: self._load(name))
+                self._give(name, script)
+                parts.append(lambda name=name: self._load(name, script))
             if self.settings.get("fill_gib"):
                 parts.append(lambda name=name: self._fill(name))
         if self.settings.get("services"):
@@ -126,13 +126,37 @@ class Overload:
 
     # --- The parts of the load
 
-    def _load(self, name):
-        """The load in one container. `timeout` ends everything in it."""
-        seconds = max(1, round(self.left()))
-        self.run.inside(name, f"""
-            status=0
-            timeout --kill-after=5 {seconds} sh /root/load || status=$?
-            case $status in 124 | 137) ;; *) echo "The load ended by itself ($status)" >&2; exit 1 ;; esac""")
+    def _give(self, name, script):
+        self.run.inside(name, "cat >/root/load", stdin=f"{script}\nwait\n")
+
+    def _load(self, name, script):
+        """The load in one container. `timeout` ends everything in it.
+
+        At the memory cap, the kernel sometimes kills the container's own systemd, and with it the whole container. The
+        load then goes on in a new one.
+        """
+        while name:
+            seconds = max(1, round(self.left()))
+            try:
+                self.run.inside(name, f"""
+                    status=0
+                    timeout --kill-after=5 {seconds} sh /root/load || status=$?
+                    case $status in 124 | 137) ;; *) echo "The load ended by itself ($status)" >&2; exit 1 ;; esac""")
+                return
+            except RuntimeError:
+                if self._is_there(name):
+                    raise
+            self.notice("A whole container stopped under its load")
+            # Not worth a launch any more.
+            if self.left() < 5:
+                return
+            if name := self._launch():
+                self._give(name, script)
+            else:
+                self.notice("There was no room to launch it again")
+
+    def _is_there(self, name):
+        return name in [i["name"] for i in json.loads(self.run.command("incus", "list", "--format=json")) if i["status"] == "Running"]
 
     def _fill(self, name):
         """Take disk space until there is no more to get. It's only reserved, so nothing is written to the disk.

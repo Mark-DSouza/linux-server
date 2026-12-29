@@ -46,6 +46,24 @@ def test_containers_get_their_load_and_only_the_write_checks_data_is_kept(server
     assert server.things() == server.before
 
 
+def test_the_load_goes_on_in_a_new_container_when_one_dies(server):
+    server.overload(containers=1, memory_mib=512)
+    server.settings["overload"]["seconds"] = 8
+    server.set("dying", "1")
+    assert overload(server)["noticed"] == {"A whole container stopped under its load": 1}
+    calls = server.calls()
+    assert len([call for call in calls if call.startswith("launch")]) == 2
+    assert sum("cat >/root/load" in call for call in calls) == 2
+    assert sum("sh /root/load" in call for call in calls) == 2
+    assert not [name for name in kept(server) if name == "containers"]
+
+
+def test_a_load_that_fails_in_a_running_container_is_an_error(server):
+    server.overload(containers=1, memory_mib=512)
+    server.set("fail", "sh /root/load")
+    assert server.run()["outcome"] == "failed"
+
+
 def test_the_logins_for_wsl(server):
     server.overload(from_wsl={"connections": 60})
     server.set("no-begin")

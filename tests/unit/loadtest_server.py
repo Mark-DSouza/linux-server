@@ -172,7 +172,14 @@ case $1 in
         mv backups-after backups ;;
       *"journalctl --unit=pgbackrest-backup.service"*) echo "P00  ERROR: [082]: WAL segment was not archived before the 60000ms timeout" ;;
       *is-system-running*) ;;
-      *"/root/load"*) load hog ;;
+      *"timeout "*"/root/load"*)
+        load hog
+        # The first ones lose their whole container.
+        if [ "$(file dying 0)" -gt 0 ]; then
+          echo $(($(cat dying) - 1)) >dying
+          rm "containers/$2"
+          exit 137
+        fi ;;
       *" df "*) cat pool-free ;;
       *fallocate*)
         [[ $* =~ --length\ ([0-9]+)GiB ]]
