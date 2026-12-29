@@ -120,6 +120,7 @@ case $1 in
       mv "containers/$3" creating
       echo "$3" >creating-name
     fi
+    echo "$3" >launched
     [ "$hang" != launch ] || sleep 60 ;;
   list)
     separator="["
@@ -131,9 +132,12 @@ case $1 in
     echo "]" ;;
   delete) rm "containers/$3" ;;
   operation)
+    creating='{"description": "Creating instance", "status_code": %s, "resources": {"instances": ["/1.0/instances/%s"]}}'
     if [ -e creating ]; then
-      printf '[{"description": "Creating instance", "resources": {"instances": ["/1.0/instances/%s"]}}]' "$(cat creating-name)"
+      printf "[$creating]" 103 "$(cat creating-name)"
       mv creating "containers/$(cat creating-name)"
+    elif [ -e launched ]; then # Incus lists it for a few seconds after its end.
+      printf "[$creating]" 200 "$(cat launched)"
     else
       echo "[]"
     fi ;;

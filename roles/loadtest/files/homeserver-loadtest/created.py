@@ -56,7 +56,9 @@ class Container:
     def mark(name):
         # Incus goes on creating a container when its client is gone.
         for operation in json.loads(ask("incus", "operation", "list", "--format=json")) or []:
-            if operation["description"].startswith("Creating") and name in json.dumps(operation["resources"]):
+            # It lists one for a few seconds after its end too. Below 200 it is still busy.
+            names = [path.split("?")[0].rsplit("/", 1)[-1] for path in (operation["resources"] or {}).get("instances") or []]
+            if operation["description"].startswith("Creating") and operation["status_code"] < 200 and name in names:
                 raise NotRemovedError("Incus is still creating it")
         found = [i for i in json.loads(ask("incus", "list", "--format=json")) if i["name"] == name]
         return found[0]["config"].get(MARK, "") if found else None
