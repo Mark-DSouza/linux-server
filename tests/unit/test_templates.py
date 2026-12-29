@@ -103,7 +103,7 @@ def test_wifi_power_saving_is_turned_off_when_the_interface_appears(rendered):
 @template("base/homeserver-watchdog.service.j2")
 def test_watchdog_uses_the_chosen_driver_and_stays_on_during_a_shutdown(rendered):
     unit = ini(rendered)
-    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-watchdog start sp5100_tco 180"
+    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-watchdog start softdog 180"
     assert unit["Service"]["ExecStop"] == "/usr/local/sbin/homeserver-watchdog stop"
     # Else it would be stopped at the start of a shutdown, and one that hangs would never end.
     assert unit["Unit"]["DefaultDependencies"] == "no"

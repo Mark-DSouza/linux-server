@@ -73,10 +73,11 @@ keep_packages:
 battery_conservation_mode: true
 
 # The watchdog restarts the server when systemd hasn't fed it for watchdog_timeout
-# seconds. The driver is sp5100_tco (the laptop's own chip) or softdog (part of the
-# kernel). If the chosen one gives no watchdog, softdog takes its place and verify
-# fails. After changing it, run `ansible-playbook site.yml --tags watchdog`.
-watchdog_driver: sp5100_tco
+# seconds. The driver is softdog (part of the kernel) or sp5100_tco (the laptop's own
+# chip, which its firmware keeps disabled: tried on 2026-12-29). If the chosen one
+# gives no watchdog, softdog takes its place and verify fails. After changing it, run
+# `ansible-playbook site.yml --tags watchdog`.
+watchdog_driver: softdog
 # systemd feeds it at least every half of this, so a busy server has the other
 # half to get round to it. A normal reboot takes 90 seconds on top.
 watchdog_timeout: 180
