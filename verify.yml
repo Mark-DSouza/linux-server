@@ -1550,6 +1550,31 @@
       failed_when: >-
         check_health_at_login.stdout is not search('Health: .* [(]checked ')
 
+- name: "Verify: loadtest"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [loadtest]
+  tasks:
+    # They clean up by themselves, unless the server restarted meanwhile, for example.
+    - name: "loadtest: none is running or left something behind (if one did: ansible-playbook loadtest.yml --tags stop)"
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - |
+            systemctl is-active homeserver-loadtest
+            set -e
+            incus list --format=csv --columns=n '^loadtest-'
+            incus exec {{ db_instance }} -- runuser -u postgres -- psql -XAtc "$1"
+          - sh
+          - >-
+            select 'database ' || datname from pg_database where datname like 'loadtest\_%'
+            union all select 'login ' || rolname from pg_roles where rolname like 'loadtest\_%'
+      register: check_loadtest_nothing_left
+      changed_when: false
+      failed_when: check_loadtest_nothing_left.rc != 0 or check_loadtest_nothing_left.stdout_lines != ['inactive']
+
 # Keep this play last. Tagged always, so it also runs (and fails on any failed
 # check) with --tags.
 - name: "Verify: summary"

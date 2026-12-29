@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, for a server that has run a load test.
+[ -e /var/lib/homeserver-loadtest ] || exit 0
+set -x
+systemctl status --no-pager homeserver-loadtest
+journalctl --no-pager --lines=100 --unit=homeserver-loadtest
+ls -lR /var/lib/homeserver-loadtest
+cat /var/lib/homeserver-loadtest/created
+incus list
+incus operation list

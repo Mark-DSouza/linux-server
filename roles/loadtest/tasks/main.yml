@@ -1,0 +1,82 @@
+# Used by loadtest.yml only. The test runs on the server in a systemd unit of its
+# own, homeserver-loadtest, which also cleans up however the test ends. So nothing
+# here has to: this may be cut off at any moment.
+
+- name: Refuse a dry run
+  ansible.builtin.fail:
+    msg: A load test has no dry run
+  when: ansible_check_mode
+  tags: [always]
+
+- name: Install the load test program
+  ansible.builtin.copy:
+    src: homeserver-loadtest/
+    dest: "{{ loadtest_program | dirname }}/"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Start the load test
+  ansible.builtin.command:
+    argv: ["{{ loadtest_program }}", start]
+    stdin: "{{ loadtest_settings | to_json }}"
+  vars:
+    loadtest_settings:
+      tests: "{{ loadtest_tests.split(',') if loadtest_tests is string else loadtest_tests }}"
+      version: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ (playbook_dir | quote) ~ ' describe --always --dirty') }}"
+      ignore: "{{ loadtest_ignore.split(',') if loadtest_ignore is string else loadtest_ignore }}"
+      during_backup: "{{ loadtest_during_backup | bool }}"
+      max_minutes: "{{ loadtest_max_minutes | int }}"
+      # A runner in CI has no sensor.
+      require_temperature: "{{ laptop_hardware | bool }}"
+      step_seconds: "{{ loadtest_step_seconds | int }}"
+      gain: "{{ loadtest_gain | float }}"
+      limits:
+        temperature_c: "{{ loadtest_temperature_limit_c | int }}"
+        written_gb: "{{ loadtest_written_limit_gb | int }}"
+        disk_free_gib: "{{ loadtest_disk_free_limit_gib | int }}"
+        memory_available_mib: "{{ loadtest_memory_limit_mib | int }}"
+        ssh_login_s: "{{ loadtest_ssh_login_limit_s | int }}"
+        ssh_silent_s: "{{ loadtest_ssh_silent_limit_s | int }}"
+        measurement_s: 30
+      backup:
+        container: "{{ db_instance }}"
+        service: "{{ pgbackrest_timer | replace('.timer', '.service') }}"
+        time: "{{ pgbackrest_backup_time }}"
+        minutes: "{{ loadtest_backup_minutes | int }}"
+      container:
+        image: "{{ loadtest_image }}"
+        memory: "{{ loadtest_memory }}"
+      db:
+        container: "{{ db_instance }}"
+        address: "{{ db_address }}"
+        port: "{{ db_port | int }}"
+        scale: "{{ loadtest_db_scale | int }}"
+        reads_per_write: "{{ loadtest_db_reads_per_write | int }}"
+        clients: "{{ loadtest_db_clients.split(',') | map('int') | list if loadtest_db_clients is string else loadtest_db_clients }}"
+  register: loadtest_start
+  changed_when: true
+
+# Its SSH logins also show the server that WSL is still there.
+- name: Wait for the load test, with a new SSH login every few seconds
+  delegate_to: localhost
+  ansible.builtin.command:
+    argv: ["{{ role_path }}/files/watch-run", "{{ ansible_user }}@{{ ansible_host }}"]
+  changed_when: false
+
+- name: Results
+  ansible.builtin.import_tasks: results.yml
+  tags: [results]
+
+# Without Ansible's own Python, and with one login, for a server that is busy.
+- name: Stop the load test
+  ansible.builtin.raw: >-
+    if [ -e {{ loadtest_program }} ]; then {{ loadtest_program }} stop; else echo 'There was never a load test on this server.'; fi
+  register: loadtest_stop
+  changed_when: "'was stopped' in loadtest_stop.stdout or 'Removed' in loadtest_stop.stdout"
+  tags: [never, stop]
+
+- name: What the stop did
+  ansible.builtin.debug:
+    msg: "{{ loadtest_stop.stdout_lines }}"
+  tags: [never, stop]
