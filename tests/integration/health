@@ -35,6 +35,7 @@ printf '#!/bin/sh\necho "the old disk warning"\n' | sudo tee "$old" >/dev/null
 sudo chmod 755 "$old"
 # A runner may have a failed service of its own, and a fuller disk than the laptop.
 sudo systemctl reset-failed
+playbook health-dry-run site.yml --tags health --check --diff || fail "A dry run fails on a server without the health check"
 tests/target/apply --twice health
 [ ! -e "$old" ] || fail "The old disk warning is still there"
 tests/target/verify health

@@ -43,7 +43,8 @@ echo "ok: the run named the unexpected package, and nothing was removed"
 expect "the journal moves to disk while rsyslog is still there" changed "$(outcome unexpected "Move the journal to disk")"
 on_disk || fail "The journal isn't on disk"
 
-playbook purge-dry-run site.yml --tags purge --check --diff || fail "The dry run failed"
+# Also of the watchdog, whose units this server doesn't have yet.
+playbook purge-dry-run site.yml --tags purge,watchdog --check --diff || fail "The dry run failed"
 for package in kdump-tools packagekit rsyslog software-properties-common upower; do
   grep -qE "To purge: (.* )?$package(,|\"|$)" "$TARGET_STATE/purge-dry-run.log" || fail "The dry run doesn't list $package"
   installed "$package"
