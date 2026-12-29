@@ -1,0 +1,45 @@
+# Settings of loadtest.yml. Change one for a single run with -e, for example
+#   ansible-playbook loadtest.yml -e loadtest_step_seconds=120
+
+# Which tests to run, in this order. Each is a file in files/homeserver-loadtest/tests.
+loadtest_tests: [db]
+
+# A test raises the load step by step. A step that does less than loadtest_gain
+# (0.1 is 10%) more work than the best before it adds nothing. After two of those
+# in a row it is clear where the saturation point was.
+loadtest_step_seconds: 60
+loadtest_gain: 0.1
+
+# When a run stops by itself.
+loadtest_temperature_limit_c: 85
+# By all load tests so far, not just this one, to spare the disk.
+loadtest_written_limit_gb: 100
+loadtest_disk_free_limit_gib: 20
+loadtest_memory_limit_mib: 256
+# Two SSH logins in a row that take this long, or none from WSL for so long. The
+# second also ends a run that has lost WSL.
+loadtest_ssh_login_limit_s: 5
+loadtest_ssh_silent_limit_s: 120
+loadtest_max_minutes: 60
+# What an attack switches off: ssh, memory or both. Nothing else can be.
+loadtest_ignore: []
+
+# A run doesn't start if it could overlap with the nightly backup, which gets so
+# many minutes. With loadtest_during_backup it does.
+loadtest_during_backup: false
+loadtest_backup_minutes: 60
+
+# The temporary container that makes the load.
+loadtest_image: images:ubuntu/26.04
+loadtest_memory: 256MiB
+
+# `db`: pgbench, with so many reads for each write. A scale of 40 is 4 million
+# rows, about 600 MB: more than db has memory for, so reads need the disk too.
+loadtest_db_scale: 40
+loadtest_db_reads_per_write: 3
+loadtest_db_clients: [1, 2, 3, 4, 6, 8, 12, 16, 24]
+
+# Where the results go in WSL.
+loadtest_results_dir: "{{ playbook_dir }}/docs/load-tests"
+
+loadtest_program: /usr/local/lib/homeserver-loadtest/loadtest

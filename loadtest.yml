@@ -1,0 +1,12 @@
+# Put load on homeserver, and write down how much work it can do:
+#   ansible-playbook loadtest.yml                  # run the load tests
+#   ansible-playbook loadtest.yml --tags stop      # stop a running one, from another terminal
+#   ansible-playbook loadtest.yml --tags results   # fetch the results of one that lost its connection
+#
+# On purpose not part of site.yml. See "Load tests" in README.md.
+- name: Load test homeserver
+  hosts: homeserver
+  # A stop must also work on a server that is too busy for this.
+  gather_facts: false
+  roles:
+    - role: loadtest

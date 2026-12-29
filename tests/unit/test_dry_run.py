@@ -141,6 +141,8 @@ LEFT_OUT = {
     ("/usr/lib/postgresql/{{ db_pg_version }}/bin/postgres -D {{ db_data_path }}/{{ db_pg_version }}/main -c "
     "config_file=/etc/postgresql/{{ db_pg_version }}/main/postgresql.conf -C config_file"),
     "pg_isready -q -h /var/run/postgresql -p {{ db_port }}",
+    # It waits for the load test. loadtest.yml refuses a dry run.
+    "{{ role_path }}/files/watch-run {{ ansible_user }}@{{ ansible_host }}",
     # In the handlers only: tasks/settings.yml asks the same, and that one runs.
     "psql -XAtq -v ON_ERROR_STOP=1",
 }

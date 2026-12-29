@@ -114,3 +114,6 @@ check_pgbackrest_scratch_cleaned_up
 # --- health
 check_health_recent
 check_health_at_login
+
+# --- loadtest
+check_loadtest_nothing_left

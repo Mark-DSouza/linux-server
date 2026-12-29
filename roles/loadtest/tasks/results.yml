@@ -1,0 +1,49 @@
+# Move the finished results from the server to WSL. There can be older ones, of a
+# run that lost its connection.
+
+- name: Find the results on the server
+  ansible.builtin.find:
+    paths: /var/lib/homeserver-loadtest/results
+    patterns: ["*.json", "*.md"]
+  register: loadtest_found
+
+- name: Copy them to {{ loadtest_results_dir }}
+  ansible.builtin.fetch:
+    src: "{{ item }}"
+    dest: "{{ loadtest_results_dir }}/"
+    flat: true
+  loop: "{{ loadtest_found.files | map(attribute='path') | sort }}"
+
+- name: Delete them on the server
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ loadtest_found.files | map(attribute='path') | sort }}"
+
+- name: The results
+  ansible.builtin.debug:
+    msg: "{{ lookup('ansible.builtin.file', loadtest_results_dir ~ '/' ~ (item | basename)).splitlines() }}"
+  loop: "{{ loadtest_found.files | map(attribute='path') | select('match', '.*[.]md$') | sort }}"
+  loop_control:
+    label: "{{ loadtest_results_dir }}/{{ item | basename }}"
+
+- name: No results
+  ansible.builtin.fail:
+    msg: "There are no results on the server. Look at: journalctl -u homeserver-loadtest"
+  when: loadtest_found.files | length == 0
+
+- name: The load test worked and cleaned up
+  vars:
+    loadtest_result: "{{ lookup('ansible.builtin.file', loadtest_results_dir ~ '/' ~ (item | basename)) | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - loadtest_result.outcome != 'failed'
+      - loadtest_result.left_behind | length == 0
+    fail_msg: >-
+      The load test {{ loadtest_result.outcome }}: {{ loadtest_result.why }}.
+      {{ ('Not removed: ' ~ loadtest_result.left_behind.keys() | join(', ') ~ '. To try again: ansible-playbook loadtest.yml --tags stop')
+         if loadtest_result.left_behind else 'Everything it created is gone.' }}
+    quiet: true
+  loop: "{{ loadtest_found.files | map(attribute='path') | select('match', '.*[.]json$') | sort }}"
+  loop_control:
+    label: "{{ item | basename }}"

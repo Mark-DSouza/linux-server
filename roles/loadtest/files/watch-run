@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# watch-run <user@server>
+# Wait in WSL until the load test on the server and its clean-up are done, with a
+# new SSH login every few seconds. Each login tells the server how long the one
+# before it took, as measured here: see ssh_login_s in homeserver-loadtest/measure.
+# When the logins stop coming, the test ends by itself.
+set -euo pipefail
+
+server=$1
+every=${WATCH_EVERY:-5}
+# Seconds: for one login, and without any before this gives up.
+limit=30
+give_up=${WATCH_GIVE_UP:-600}
+
+now() { echo "${EPOCHREALTIME//[.,]/}"; } # in microseconds
+took=
+heard=$SECONDS
+while true; do
+  begin=$(now)
+  # is-active prints the state, and fails for all but `active`.
+  state=$(timeout "$limit" ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout="$limit" "$server" \
+    "{ echo '$took' >/run/homeserver-loadtest/ssh-login; } 2>/dev/null; systemctl is-active homeserver-loadtest") || true
+  if [ -n "$state" ]; then
+    heard=$SECONDS
+    took=$(awk -v us="$(($(now) - begin))" 'BEGIN {printf "%.2f", us / 1000000}')
+  else
+    took=$limit
+  fi
+  case $state in
+    inactive | failed | unknown) exit 0 ;;
+  esac
+  if [ $((SECONDS - heard)) -ge "$give_up" ]; then
+    echo "The server has not been reachable for $((SECONDS - heard)) s. The load test stops and cleans up by itself." >&2
+    echo "Fetch its results later with: ansible-playbook loadtest.yml --tags results" >&2
+    exit 1
+  fi
+  sleep "$every"
+done
