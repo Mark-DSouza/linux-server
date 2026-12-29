@@ -83,10 +83,11 @@ echo "--- Broken: Garage is stopped"
 # same after 10 seconds.
 in_instance db sh -c 'mkdir -p /etc/pgbackrest/conf.d && printf "[global]\nio-timeout=5\n" >/etc/pgbackrest/conf.d/test.conf'
 in_instance garage systemctl stop garage
-# The service, everything that uses S3, and the backups, which are stored there.
+# The service, everything that uses S3, the backups, which are stored there, and
+# whether a load test left a bucket behind.
 verify_fails check_garage_service check_garage_buckets check_garage_s3_round_trip check_garage_pgbackrest_key \
   check_garage_s3_from_incus_network check_pgbackrest_archiving_healthy check_pgbackrest_backup_in_garage \
-  check_pgbackrest_point_in_time_restore
+  check_pgbackrest_point_in_time_restore check_loadtest_nothing_left
 in_instance garage systemctl start garage
 in_instance db rm /etc/pgbackrest/conf.d/test.conf
 
