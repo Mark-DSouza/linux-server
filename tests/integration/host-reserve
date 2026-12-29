@@ -131,7 +131,8 @@ done
 
 # shellcheck disable=SC2016  # expanded by the shell that runs it
 burn=(systemd-run --quiet --unit=burn sh -c 'for cpu in $(seq "$(nproc)"); do while :; do :; done & done; wait')
-# shares <group>...: the CPU time that each gets, in percent of all CPUs, over 10 seconds.
+# shares <group>...: the CPU time that each gets, in percent of all CPUs, over
+# 25 seconds. The kernel first needs a moment to spread new work over the CPUs.
 shares() {
   python3 - "$@" <<'END'
 import os, sys, time
@@ -139,8 +140,9 @@ import os, sys, time
 def used():
     return [int(open(f"/sys/fs/cgroup/{group}/cpu.stat").readline().split()[1]) for group in sys.argv[1:]]
 
+time.sleep(5)
 before, start = used(), time.monotonic()
-time.sleep(10)
+time.sleep(25)
 available = (time.monotonic() - start) * os.cpu_count() * 1e6
 print(*(round(100 * (now - then) / available) for now, then in zip(used(), before)))
 END
