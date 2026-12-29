@@ -22,6 +22,10 @@ _Avoid_: Headroom, overhead, buffer
 
 ## Monitoring
 
+**Health line**:
+What every login shows about `homeserver`: that all is OK, or a short list of what is wrong. Something that is over stays in it until the owner acknowledges it.
+_Avoid_: Status message, health check, warning
+
 **Heartbeat**:
 A regular sign of life that `homeserver` sends to something outside it. Its absence is the only evidence that the whole server is down or cut off.
 _Avoid_: Ping, health check, uptime check

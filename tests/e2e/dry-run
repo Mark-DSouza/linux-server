@@ -24,7 +24,9 @@ state() {
   incus remote list --format csv
   systemctl show --property Id,ActiveEnterTimestamp,StateChangeTimestamp,UnitFileState \
     ssh systemd-logind tailscaled incus dev-zram0.swap apt-daily-upgrade.timer
-  systemctl list-units --all --plain --no-legend 'homeserver-*'
+  # A health check may start at any moment.
+  systemctl list-units --all --plain --no-legend 'homeserver-*' | grep -v '^homeserver-health\.'
+  systemctl show --property Id,ActiveEnterTimestamp,UnitFileState homeserver-health.timer
   incus project get homeserver:default limits.memory
   incus query homeserver:/1.0/profiles/default | jq .config
   for instance in garage db; do
@@ -130,6 +132,9 @@ END
 in_db sed -i '/^repo1-retention-full-type=/d' /etc/pgbackrest/pgbackrest.conf
 in_db sed -i 's/type="diff"/type=diff/' /usr/local/bin/pgbackrest-backup
 in_db systemctl disable --now pgbackrest-backup.timer
+# health, and the disk warning that it replaces
+echo | sudo tee --append /etc/homeserver-health.json >/dev/null
+sudo touch /etc/update-motd.d/60-homeserver-disk-usage
 
 dry_run settings-pending "a dry run reports every pending change, no secret, and changes nothing" -e "@$new" <<'END'
 changed: Configure sshd (root by key only, password login for others)
@@ -178,6 +183,9 @@ changed: Create the declared databases
 changed: Configure the Garage repository
 changed: Install the nightly backup script
 changed: Start the nightly backup timer
+changed: Write the health check's settings
+changed: Remove the old disk warning
+changed: Check the server's health
 END
 kept="allow from $TARGET_ADDRESS to any port 22 proto tcp comment 'base: SSH, no longer declared'"
 output=$(tr -s '[:space:]' ' ' <"$TARGET_STATE/settings-pending.log")

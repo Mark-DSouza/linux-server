@@ -18,8 +18,5 @@ base_watchdog_delay: 5min
 # Seconds between a kernel panic and the restart.
 base_panic_delay: 10
 
-# Login warning when any filesystem is at least this full (percent).
-base_disk_warn_percent: 85
-
 # battery_conservation_mode (inventory) as the value the driver expects.
 base_conservation_value: "{{ battery_conservation_mode | default(false) | bool | ternary('1', '0') }}"
