@@ -800,6 +800,17 @@
       failed_when: >-
         check_incus_process_limits.stdout_lines | reject('match', '^\S+ [0-9]+$') | list | length > 0
 
+    # Also of db and garage, which get it from the default profile.
+    - name: "incus: a container that ends unexpectedly is started again"
+      ansible.builtin.command: incus query "/1.0/instances?recursion=1"
+      register: check_incus_autorestart
+      changed_when: false
+      failed_when: >-
+        check_incus_autorestart.rc != 0 or
+        check_incus_autorestart.stdout | from_json | rejectattr('ephemeral')
+        | map(attribute='expanded_config') | map('dict2items')
+        | reject('contains', {'key': 'boot.autorestart', 'value': 'true'}) | list | length > 0
+
     - name: "incus: launch, use and delete a container from WSL"
       delegate_to: localhost
       block:

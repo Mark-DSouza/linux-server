@@ -41,6 +41,15 @@ expect "a container that doesn't fit is refused, and Incus says why" "hog large"
   "$(incus list homeserver: --format=csv --columns=n | paste -sd ' ')"
 
 services() { systemctl show --property=Id,MainPID,NRestarts ssh incus systemd-journald systemd-networkd systemd-resolved; }
+init_of() { incus query "homeserver:/1.0/instances/$1/state" | jq .pid; }
+answers() { [ "$(in_instance "$1" sh -c 'systemctl is-system-running --wait >/dev/null; echo yes' 2>/dev/null)" = yes ]; }
+wait_for() { # wait_for <container>
+  for try in {1..60}; do
+    ! answers "$1" || return 0
+    sleep 1
+  done
+  fail "$1 isn't there any more"
+}
 kills() { in_instance "$1" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events; }
 take_400_mib() { in_instance "$1" python3 -c 'taken = b"x" * (400 << 20)'; }
 for instance in hog large; do
@@ -52,13 +61,44 @@ for instance in hog large; do
   done
 done
 before=$(services)
+began=$(date +%s)
 status=0
 take_400_mib hog || status=$?
 expect "a process that takes more than the cap is killed (SIGKILL)" 137 "$status"
-[ "$(kills hog)" -ge 1 ] || fail "The kernel didn't kill it for the container's cap"
-expect "its container carries on" active "$(in_instance hog systemctl is-active bystander)"
+# From the kernel, because the container's own count is gone if it was started again.
+sudo journalctl --dmesg --since="@$began" --grep='oom-kill:.*oom_memcg=/lxc.payload.hog,' >/dev/null \
+  || fail "The kernel didn't kill it for the container's cap"
+# Now and then the kernel also kills the container's own systemd.
+if [ "$(in_instance hog systemctl is-active bystander 2>/dev/null)" = active ]; then
+  echo "ok: its container carries on"
+else
+  wait_for hog
+  in_instance hog systemd-run --quiet --unit=bystander sleep infinity
+  echo "ok: its container ended with it, and was started again"
+fi
 expect "the other container carries on" "active 0" "$(in_instance large systemctl is-active bystander) $(kills large)"
 expect "the host's services carry on" "$before" "$(services)"
+
+# The same on purpose.
+init=$(init_of hog)
+sudo kill -KILL "$init"
+for try in {1..60}; do
+  now=$(init_of hog)
+  [ "$now" = "$init" ] || [ "$now" -le 0 ] || break
+  [ "$try" -lt 60 ] || fail "A container that ends unexpectedly isn't started again"
+  sleep 1
+done
+wait_for hog
+in_instance hog systemd-run --quiet --unit=bystander sleep infinity
+echo "ok: a container that ends unexpectedly is started again"
+expect "it keeps its cap" $((256 << 20)) "$(cap hog)"
+incus stop --force homeserver:hog
+sleep 5
+expect "one that was stopped stays stopped" STOPPED "$(incus list homeserver:hog --format=csv --columns=s)"
+incus start homeserver:hog
+wait_for hog
+in_instance hog systemd-run --quiet --unit=bystander sleep infinity
+
 take_400_mib large || fail "The larger cap doesn't leave room for 400 MiB"
 echo "ok: with the larger cap the same process has enough"
 

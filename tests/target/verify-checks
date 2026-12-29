@@ -70,6 +70,7 @@ check_incus_remote_address
 check_incus_container_total
 check_incus_refuses_too_large
 check_incus_process_limits
+check_incus_autorestart
 check_incus_launch
 check_incus_exec
 check_incus_default_limits

@@ -8,7 +8,7 @@ db_instance_config:
   boot.autostart: "true"
   limits.memory: "{{ db_memory_limit }}"
   limits.processes: "{{ db_processes | string }}"
-  # Only a weight (see incus_default_limits).
+  # Only a weight (see incus_default_config).
   limits.cpu.allowance: "{{ db_cpu_weight }}%"
   security.nesting: "true"
 db_storage_pool: "{{ incus_pool_name | default('default') }}"

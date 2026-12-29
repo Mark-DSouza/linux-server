@@ -41,10 +41,11 @@
 - name: Every overload passed
   ansible.builtin.assert:
     that: loadtest_overload.rc == 0
+    # Ansible also works this out when everything passed, so for 0.
     fail_msg: >-
       {{ {1: 'The guardrails did not hold against every overload. The breaking points are above.',
           2: 'Not every overload has a verdict. Why is above.',
-          3: 'Something is left on the server. To try again: ansible-playbook overload.yml --tags stop'}[loadtest_overload.rc] }}
+          3: 'Something is left on the server. To try again: ansible-playbook overload.yml --tags stop'}[loadtest_overload.rc] | default('') }}
       Results: {{ loadtest_results_dir }}
     quiet: true
 

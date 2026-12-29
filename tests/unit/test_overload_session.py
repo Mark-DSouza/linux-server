@@ -66,7 +66,8 @@ def test_each_overload_has_its_own_verdict(server):
 
 def test_after_a_failure_the_others_still_run(server):
     server.set("load-takes", "1")
-    server.settings["limits"]["login_s"] = 0
+    # Not 0: a quick login is rounded to that.
+    server.settings["limits"]["login_s"] = -1
     server.settings["overloads"] = {name: {"seconds": 1, "minutes": 5} for name in ("cpu", "memory")}
     server.session()
     assert server.status == 1

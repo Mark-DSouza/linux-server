@@ -497,7 +497,7 @@ Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from
 
 ### Conventions and memory budget
 
-The laptop has 3.0 GiB of usable RAM, so:
+The laptop has 3.3 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
 - **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
@@ -512,10 +512,11 @@ Containers can't take the memory that the host needs:
 | `garage_memory` | 256 MiB | Cap of `garage`. |
 | `incus_default_memory` | 256 MiB | Cap of a container launched without one. |
 
-- The **container total** is the usable RAM minus the host reserve. With 3046 MiB of RAM that is 2022 MiB, of which `db` and `garage` take 768 MiB, so 1254 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
-- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2022MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
+- The **container total** is the usable RAM minus the host reserve. With 3366 MiB of RAM that is 2342 MiB, of which `db` and `garage` take 768 MiB, so 1574 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
+- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2342MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
 - Ask for a larger cap with `incus launch images:ubuntu/24.04 web --config limits.memory=512MiB`, or `incus config set web limits.memory=512MiB` later. Use a size, not a percentage: Incus can't add those up.
 - A process that takes too much is killed inside its own container. A container with a cap gets no swap.
+- Now and then the kernel then also kills the container's own systemd, and the whole container ends. Incus starts it again within seconds (`boot.autorestart` in the default profile), up to 10 times in a minute. After `incus stop` it stays stopped.
 - A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
 - If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
 

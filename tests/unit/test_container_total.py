@@ -15,7 +15,7 @@ from render import REPO
 
 LAPTOP = 3046  # MiB of usable RAM, as Ansible reads it
 SERVICES = {"db": "512MiB", "garage": "256MiB"}
-OTHER_LIMITS = {"limits.processes": "500", "limits.cpu.allowance": "5%"}
+OTHER_LIMITS = {"boot.autorestart": "true", "limits.processes": "500", "limits.cpu.allowance": "5%"}
 
 # state.json: `containers` (name: cap, or null without one of its own), `default` (the default profile's cap),
 # `limits` (its other limits) and `total`.
