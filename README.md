@@ -336,7 +336,7 @@ A watchdog is a timer that restarts the server when it runs out. systemd keeps r
 | systemd is fine, but SSH, the network or a container isn't | nothing | nothing |
 | A shutdown that hangs | restarts after at most 10 minutes, except in the very last step, where the kernel turns the watchdog off | the same |
 
-For what stays down, hold the power button. Whether `sp5100_tco` works on this laptop has to be tested: Ubuntu keeps every watchdog driver from loading by itself, because some misbehave. If it finds no hardware, the kernel's takes its place. The server is then still protected, and `verify` fails on "the watchdog's driver is …" until you set `watchdog_driver: softdog`. If neither works, no watchdog runs, `homeserver-watchdog.service` fails, and `verify` fails too. `journalctl -u homeserver-watchdog` says what happened.
+For what stays down, hold the power button. **This laptop uses `softdog`.** Its firmware keeps the chip disabled ("Watchdog hardware is disabled" in the kernel's log), and the BIOS has no option for it. If a chosen driver finds no hardware, the kernel's takes its place. The server is then still protected, and `verify` fails on "the watchdog's driver is …" until you set `watchdog_driver: softdog`. If neither works, no watchdog runs, `homeserver-watchdog.service` fails, and `verify` fails too. `journalctl -u homeserver-watchdog` says what happened.
 
 **If it restarts the server over and over:** the watchdog only starts 5 minutes after a boot, so there are a few minutes in each round to log in and turn it off:
 
@@ -354,14 +354,14 @@ ansible-playbook verify.yml --tags watchdog
 ssh root@homeserver.tail1a72b9.ts.net 'for i in 1 2 3; do cat /sys/class/watchdog/watchdog0/timeleft; sleep 5; done'
 ```
 
-The second is for `sp5100_tco` only (`softdog` doesn't have `timeleft`). The number has to go down by about 5 each time, or jump back up to 180. If it stands still, the chip isn't counting and won't restart anything: use `softdog`.
+In the second, the number has to go down by about 5 each time, or jump back up to 180. If it stands still, the timer isn't counting and won't restart anything.
 
 The real tests restart the server without a clean shutdown. Do them only when you are near the laptop, no backup is running, and `db` and `garage` are stopped (`incus stop db garage`; they start again at boot). Run `sync` on the server first.
 
-- **A panic:** `echo c > /proc/sysrq-trigger` as root. It should answer again after about 2 minutes.
-- **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes. If it hasn't after 5, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
+- **A panic:** `echo c > /proc/sysrq-trigger` as root. It should answer again after about a minute (measured on 2026-12-29: 70 seconds, and `db` and `garage` after 87).
+- **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes (measured: it answered after 251 seconds, and `db` and `garage` after 255). If it hasn't after 6, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
 
-Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
+For the second, start the watchdog first if the last boot was less than 5 minutes ago: `systemctl start homeserver-watchdog`. Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
 
 ## Health line
 
