@@ -9,3 +9,8 @@
     name: homeserver-disk-priority.service
     state: restarted
     daemon_reload: true
+  # A dry run hasn't installed a unit that is new, so it can't restart it.
+  register: host_reserve_disk_restart
+  failed_when: >-
+    host_reserve_disk_restart is failed and
+    not (ansible_check_mode and 'Could not find the requested service' in host_reserve_disk_restart.msg | default(''))
