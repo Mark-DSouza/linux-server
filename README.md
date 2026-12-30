@@ -231,7 +231,7 @@ Except for `wsl`, the load comes from a temporary container on the server, so th
 | Condition | Setting |
 |---|---|
 | The CPU reaches 85 °C | `loadtest_temperature_limit_c` |
-| All load tests so far have written 100 GB together | `loadtest_written_limit_gb` |
+| All load tests so far have written 200 GB together | `loadtest_written_limit_gb` |
 | Less than 20 GiB of disk space is free | `loadtest_disk_free_limit_gib` |
 | Two SSH logins in a row take 5 seconds or more, or there is none for 2 minutes | `loadtest_ssh_login_limit_s`, `loadtest_ssh_silent_limit_s` |
 | Less than 256 MiB of memory is available | `loadtest_memory_limit_mib` |
@@ -279,7 +279,7 @@ A session doesn't start while the [health line](#health-line) reports a problem,
 | `everything` | Containers that overload the CPU, memory and disk, load on `db` and `garage`, more clients than `db` takes, and containers launched and deleted | 8 minutes | 3 to 5 GB |
 | `backup` | The same during a backup | 10 minutes | 3 to 5 GB |
 
-Together about 50 minutes and 10 to 17 GB, which counts towards the 100 GB of all load tests. These numbers are estimates until the first session. The exact settings are `loadtest_overloads` in `roles/loadtest/defaults/main.yml`.
+Together about 50 minutes and 10 to 17 GB, which counts towards the 200 GB of all load tests. These numbers are estimates until the first session. The exact settings are `loadtest_overloads` in `roles/loadtest/defaults/main.yml`.
 
 **The load stays within the rules for any workload.** It runs in containers with the default memory cap, without privileges or raised limits, or comes from WSL with a scratch login. Nothing writes to the host's own filesystem, and SSH, firewall and network settings aren't touched.
 
@@ -301,7 +301,7 @@ The results go to `docs/load-tests/`: one file per session with all verdicts nex
 ### How it ends
 
 - **By itself:** each load has a fixed time, and the server ends and removes everything after at most 8 minutes (20 for `everything` and `backup`), also when WSL is gone.
-- **For the laptop's sake:** at 85 °C, at 100 GB written by all load tests, or with less than 20 GiB free on the server. Slow SSH and low memory don't stop it, because they are what it tests.
+- **For the laptop's sake:** at 85 °C, at 200 GB written by all load tests, or with less than 20 GiB free on the server. Slow SSH and low memory don't stop it, because they are what it tests.
 - **`--tags stop`** ends the load, waits for the clean-up and judges what there is. It keeps trying for 2 minutes on a busy server. If it couldn't reach the server it says so, and the load there still ends by itself.
 - **If a session was cut off,** its last writes and scratch data are kept, so that they can be compared. `--tags stop` does that and removes them. No other session starts before.
 

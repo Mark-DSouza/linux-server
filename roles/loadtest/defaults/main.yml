@@ -21,7 +21,7 @@ loadtest_gain: 0.1
 # When a run stops by itself.
 loadtest_temperature_limit_c: 85
 # By all load tests so far, not just this one, to spare the disk.
-loadtest_written_limit_gb: 100
+loadtest_written_limit_gb: 200
 loadtest_disk_free_limit_gib: 20
 loadtest_memory_limit_mib: 256
 # Two SSH logins in a row that take this long, or none from WSL for so long. The
