@@ -101,7 +101,8 @@ in_instance db systemctl disable --now pgbackrest-backup.timer
 sudo mv /etc/systemd/system/system.slice.d "$TARGET_STATE/system.slice.d"
 sudo systemctl daemon-reload
 verify_fails check_pgbackrest_timer_active check_incus_container_total check_incus_refuses_too_large \
-  check_incus_process_limits check_incus_default_limits check_db_container check_host_memory_protected check_host_cpu_first
+  check_incus_process_limits check_incus_default_limits check_db_container check_host_memory_protected \
+  check_host_cpu_first check_host_disk_first
 sudo mv "$TARGET_STATE/system.slice.d" /etc/systemd/system/system.slice.d
 sudo systemctl daemon-reload
 ~/.local/bin/incus config set homeserver:db limits.processes=1000
