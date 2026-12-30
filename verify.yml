@@ -673,6 +673,7 @@
         wanted: "{{ host_protected_groups | map(attribute='unit') | map('regex_replace', '$', ' 1000') | list + ['enabled'] }}"
         disks: "{{ found | select('match', 'disk ') }}"
       ansible.builtin.shell: |
+        set -o pipefail
         lsblk --noheadings --inverse --raw --output=NAME,TYPE "$(findmnt --noheadings --output=SOURCE /)" | awk '$2 == "disk" {print $1}' |
           while read -r disk; do echo "disk $disk $(cat "/sys/block/$disk/queue/scheduler")"; done
         cd /sys/fs/cgroup
@@ -680,6 +681,8 @@
           [ ! -e "$file" ] || echo "${file%/*} $(sed -n 's/^default //p' "$file")"
         done
         systemctl is-enabled homeserver-disk-priority.service
+      args:
+        executable: /bin/bash
       register: check_host_disk_first
       changed_when: false
       failed_when: >-
@@ -692,13 +695,16 @@
       vars:
         found: "{{ check_host_disk_reserve.stdout.split() | map('int') }}"
       ansible.builtin.shell: >-
+        set -o pipefail;
         echo $(df --output=avail --block-size=1 /var/lib/incus/disks | tail -n 1)
         $(stat --format='%s %b %B' /var/lib/incus/disks/default.img)
+      args:
+        executable: /bin/bash
       register: check_host_disk_reserve
       changed_when: false
       failed_when: >-
         found | length != 4 or
-        found[0] - (found[1] - found[2] * found[3]) < host_disk_reserve_gib * 1024 ** 3
+        found[0] - (found[1] - found[2] * found[3]) < host_disk_reserve_gib * 1024**3
       tags: [laptop_hardware]
 
 - name: "Verify: incus"
