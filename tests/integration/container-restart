@@ -1,26 +1,42 @@
 #!/usr/bin/env bash
-# New memory limits for the garage and db containers, which need a restart, with
-# data in both. tests/integration/backup runs this on its server.
+# New settings for the garage and db containers, with data in both. First ones that
+# need a restart. tests/integration/backup runs this on its server.
 # - If Postgres doesn't stop cleanly, the run fails and db stays up, Postgres too.
 # - A run that is cut off while garage shuts down is finished by the next one. That
 #   shutdown really hangs, so the next run has to force it.
 # - Without such trouble, both restart in one run.
 # Rows and objects stay, and Postgres never has to recover from a crash.
+# Then new memory caps, which need no restart.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
 incus() { ~/.local/bin/incus "$@"; }
 booted() { incus query "homeserver:/1.0/instances/$1" | jq --raw-output .last_used_at; }
 setting() { incus config get "homeserver:$1" "$2"; }
-run() { playbook "$1" site.yml --skip-tags pgbackrest "${@:2}"; }
+run() { playbook "$1" site.yml --skip-tags pgbackrest,purge "${@:2}"; }
+# with_setting <value>: a file with the settings of both containers, and one more.
+# That one does nothing, and the roles don't know it as one that is applied live.
+with_setting() {
+  local role
+  for role in garage:garage_memory db:db_memory_limit; do
+    cat <<END
+${role%:*}_instance_config:
+  boot.autostart: "true"
+  limits.memory: "{{ ${role#*:} }}"
+  security.nesting: "true"
+  user.test: "$1"
+END
+  done >"$TARGET_STATE/setting-$1.yml"
+  echo "@$TARGET_STATE/setting-$1.yml"
+}
 data() {
   tests/target/psql app -c "select count(*), sum(n) from restart_test"
   tests/target/s3 wsl s3 cp --no-progress s3://general/restart-test - | sha256sum
 }
 postgres_log() { in_instance db sh -c 'cat /var/log/postgresql/*.log'; }
-restarted() { # restarted <instance> <when it had booted> <its memory limit now>
+restarted() { # restarted <instance> <when it had booted> <its user.test now>
   [ "$(booted "$1")" != "$2" ] || fail "$1 was not restarted"
-  expect "$1 restarted with its new memory limit" "$3" "$(setting "$1" limits.memory)"
+  expect "$1 restarted with its new setting" "$3" "$(setting "$1" user.test)"
   expect "$1 has no restart pending" "" "$(setting "$1" user.needs_restart)"
 }
 
@@ -28,6 +44,8 @@ tests/target/psql app -c "create table restart_test (n integer primary key)" \
   -c "insert into restart_test select generate_series(1, 1000)"
 head -c 20M /dev/urandom | tests/target/s3 wsl s3 cp - s3://general/restart-test
 before=$(data)
+one=$(with_setting one)
+two=$(with_setting two)
 # Earlier lines are about the test before this one, which deletes db while it runs.
 log_lines=$(postgres_log | wc -l)
 garage_booted=$(booted garage)
@@ -36,7 +54,7 @@ db_booted=$(booted db)
 echo "--- Postgres doesn't stop cleanly"
 drop_in=/etc/systemd/system/postgresql@.service.d
 in_instance db sh -c "mkdir $drop_in && printf '[Service]\nExecStop=/bin/false\n' >$drop_in/test.conf && systemctl daemon-reload"
-if run unclean --tags database -e db_memory_limit=640MiB; then fail "The run succeeded although Postgres didn't stop cleanly"; fi
+if run unclean --tags database -e "$one"; then fail "The run succeeded although Postgres didn't stop cleanly"; fi
 expect "the run failed at the restart" "Restart db for its new settings" \
   "$(awk -F'\t' '$1 == "failed" {print $4}' "$TARGET_STATE/unclean.tsv")"
 grep -q "didn't stop cleanly.*It is still up, and postgresql@.* is running" "$TARGET_STATE/unclean.log" \
@@ -55,8 +73,7 @@ ExecStart=/bin/true
 ExecStop=/bin/sleep infinity
 TimeoutStopSec=infinity
 END
-limits=(-e garage_memory=320MiB -e db_memory_limit=640MiB)
-setsid ansible-playbook site.yml --tags garage "${limits[@]}" >"$TARGET_STATE/cut-off.log" 2>&1 &
+setsid ansible-playbook site.yml --tags garage -e "$one" >"$TARGET_STATE/cut-off.log" 2>&1 &
 cut_off=$!
 for try in {1..90}; do
   [ "$(in_instance garage systemctl is-system-running)" != stopping ] || break
@@ -69,25 +86,43 @@ sudo pkill -KILL -f '[r]estart-container.sh'
 expect "garage hangs in its shutdown" "$garage_booted" "$(booted garage)"
 
 # Also the restart of db that is still pending.
-run forced --tags garage,database "${limits[@]}" -e incus_container_stop_timeout=15 || fail "The next run doesn't finish the restarts"
+run forced --tags garage,database -e "$one" -e incus_container_stop_timeout=15 || fail "The next run doesn't finish the restarts"
 grep -q "garage: its shutdown hung for 15 s, so it was forced" "$TARGET_STATE/forced.log" || fail "The run doesn't say that it forced garage"
-restarted garage "$garage_booted" 320MiB
-restarted db "$db_booted" 640MiB
+restarted garage "$garage_booted" one
+restarted db "$db_booted" one
 expect "the data is still there" "$before" "$(data)"
 in_instance garage rm /etc/systemd/system/hang.service
 
-echo "--- Both containers get other limits"
+echo "--- Both containers get another setting"
 garage_booted=$(booted garage)
 db_booted=$(booted db)
-run restarts --tags garage,database || fail "The restarts failed"
-restarted garage "$garage_booted" 256MiB
-restarted db "$db_booted" 512MiB
+run restarts --tags garage,database -e "$two" || fail "The restarts failed"
+restarted garage "$garage_booted" two
+restarted db "$db_booted" two
 expect "the data is still there" "$before" "$(data)"
 grep "so it was forced" "$TARGET_STATE/restarts.log" || echo "No shutdown hung by itself"
 
 log=$(postgres_log | tail -n "+$((log_lines + 1))")
 if grep "not properly shut down" <<<"$log"; then fail "Postgres was not stopped cleanly"; fi
 expect "Postgres started 3 times, each time after a clean stop" 3 "$(grep -c "database system was shut down at" <<<"$log")"
+
+echo "--- Both containers get other memory caps, while they run"
+garage_booted=$(booted garage)
+db_booted=$(booted db)
+postgres_started=$(in_db runuser -u postgres -- psql -XAtc "select pg_postmaster_start_time()")
+caps() { # caps <garage's in MiB> <db's in MiB>: both are in force
+  expect "garage has a cap of $1 MiB" $(($1 << 20)) "$(in_instance garage cat /sys/fs/cgroup/memory.max)"
+  expect "db has a cap of $2 MiB" $(($2 << 20)) "$(in_db cat /sys/fs/cgroup/memory.max)"
+}
+run raise --tags garage,database -e garage_memory=320MiB -e db_memory_limit=640MiB || fail "The caps were not raised"
+caps 320 640
+run lower --tags garage,database || fail "The caps were not lowered"
+caps 256 512
+expect "neither container was restarted" "$garage_booted $db_booted" "$(booted garage) $(booted db)"
+expect "Postgres was not restarted" "$postgres_started" \
+  "$(in_db runuser -u postgres -- psql -XAtc "select pg_postmaster_start_time()")"
+expect "the data is still there" "$before" "$(data)"
+for instance in garage db; do incus config unset "homeserver:$instance" user.test; done
 
 tests/target/psql app -c "drop table restart_test"
 tests/target/s3 wsl s3 rm s3://general/restart-test

@@ -1,0 +1,72 @@
+# Applies the preseed, and limits what all containers together may take. Incus
+# only accepts that limit once every container has a memory cap, so it comes after
+# the default profile, which has the cap for containers without one of their own.
+- name: Check whether the storage pool exists
+  ansible.builtin.command: incus storage show {{ incus_pool_name }}
+  register: incus_pool_show
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Read the default profile
+  ansible.builtin.command: incus query /1.0/profiles/default
+  register: incus_default_profile_now
+  changed_when: false
+  check_mode: false
+
+- name: Read the container total
+  ansible.builtin.command: incus project get default limits.memory
+  register: incus_container_total_now
+  changed_when: false
+  check_mode: false
+
+- name: Read each container's memory cap
+  ansible.builtin.command: incus list --format=csv --columns=n,limits.memory
+  register: incus_caps
+  changed_when: false
+  check_mode: false
+
+# Incus's own sum, which leaves out containers without a cap.
+- name: Read what the caps add up to
+  ansible.builtin.command: incus query /1.0/projects/default/state
+  register: incus_project_state
+  changed_when: false
+  check_mode: false
+
+# Incus would refuse the total too, but without naming the containers, and only
+# after the default profile has changed.
+- name: Check that the containers fit in the container total
+  vars:
+    uncapped: "{{ incus_caps.stdout_lines | select('match', '.*,$') | list }}"
+    caps_mib: >-
+      {{ (incus_project_state.stdout | from_json).resources.memory.Usage / 1048576
+         + uncapped | length * (incus_default_memory | replace('iB', 'B') | human_to_bytes) / 1048576 }}
+  ansible.builtin.assert:
+    that:
+      - caps_mib | float <= incus_container_total | replace('MiB', '') | int
+      - incus_caps.stdout_lines | select('match', '.*%$') | length == 0
+    fail_msg: >-
+      The containers don't fit in the container total of {{ incus_container_total }}, which is
+      {{ ansible_facts.memtotal_mb }}MiB of RAM minus the host reserve of {{ host_reserve_memory }}.
+      Their memory caps are {{ incus_caps.stdout_lines | map('replace', ',', ' ')
+      | map('regex_replace', ' $', ' none (gets ' ~ incus_default_memory ~ ')') | join(', ') }}.
+      Nothing was changed. Lower a cap (incus config set <name> limits.memory=<size>), delete a
+      container, or lower host_reserve_memory. A cap can't be a percentage, because Incus can't add those up.
+    quiet: true
+
+# The preseed is merged into the profile, so settings that it doesn't have stay.
+- name: Initialise Incus from the preseed
+  vars:
+    limits_now: "{{ (incus_default_profile_now.stdout | from_json).config }}"
+  ansible.builtin.command: incus admin init --preseed
+  args:
+    stdin: "{{ lookup('ansible.builtin.template', 'preseed.yaml.j2') }}"
+  when: >-
+    incus_preseed is changed or incus_pool_show.rc != 0
+    or limits_now | combine(incus_default_config) != limits_now
+  changed_when: true
+
+- name: Set the container total
+  ansible.builtin.command: incus project set default limits.memory={{ incus_container_total }}
+  when: incus_container_total_now.stdout != incus_container_total
+  changed_when: true

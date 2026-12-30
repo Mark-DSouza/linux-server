@@ -1,0 +1,28 @@
+# How often the server is checked, and how long a result counts. A login reports an
+# older one as a problem. A check takes at most 2 minutes, so at least one may fail
+# before that.
+health_interval: 5min
+health_valid_minutes: 15
+
+# Warn when a filesystem is at least this full (percent).
+health_disk_percent: 85
+
+# Containers whose services are checked, and the service that each is there for. One that
+# isn't running is a problem, for whatever reason. The service can be a pattern: Postgres
+# has its version in the name, and one that runs is enough.
+health_containers:
+  - { name: "{{ garage_instance }}", service: garage.service }
+  - { name: "{{ db_instance }}", service: "postgresql@*.service" }
+
+# Backups are made every night, so one is overdue 2 hours after it should have been made.
+health_backup_max_age_hours: 26
+
+health_settings:
+  disk_percent: "{{ health_disk_percent }}"
+  valid_minutes: "{{ health_valid_minutes }}"
+  containers: "{{ health_containers }}"
+  backup:
+    container: "{{ db_instance }}"
+    unit: "{{ pgbackrest_timer | replace('.timer', '.service') }}"
+    stanza: "{{ pgbackrest_stanza }}"
+    max_age_hours: "{{ health_backup_max_age_hours }}"

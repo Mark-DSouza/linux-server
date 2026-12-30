@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# The health line on a throwaway server, with real failures. tests/integration/backup
+# runs this on its server.
+# - A login shows one line if all is well, or else what is wrong.
+# - A failed service and a failed backup show up and leave again, also from db.
+# - Postgres and Garage show up when somebody stops them, which systemd doesn't call a
+#   failure. A restart is no problem.
+# - A Postgres process that the kernel kills for lack of memory stays until it is
+#   acknowledged. Postgres recovers by itself, so nothing else tells.
+# A crash of the server is not tried: it would end this test (tests/unit/test_health_events.py).
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+health() { sudo homeserver-health "$@"; }
+# A real login, with a terminal: that is when sshd shows the message.
+login() {
+  echo exit | ssh -tt -o BatchMode=yes -o ConnectTimeout=30 "root@$TARGET_ADDRESS" 2>/dev/null | tr -d '\r' || true
+}
+# shows <what this shows> <pattern>: check now, and find it in the message of a login.
+shows() {
+  local message
+  sudo journalctl --sync
+  health check >/dev/null
+  message=$(login)
+  grep -qE -e "$2" <<<"$message" || fail "$1: a login doesn't show '$2', but: $message"
+  echo "ok: $1"
+}
+# all_ok <what this shows>
+all_ok() { shows "$1" '^Health: all OK \(checked [0-9]+ [A-Z][a-z]+ [0-9:]+ [A-Z]+\)$'; }
+problems() { health --json | jq --raw-output '.problems[].text'; }
+
+# As an older version left it.
+old=/etc/update-motd.d/60-homeserver-disk-usage
+printf '#!/bin/sh\necho "the old disk warning"\n' | sudo tee "$old" >/dev/null
+sudo chmod 755 "$old"
+# A runner may have a failed service of its own, and a fuller disk than the laptop.
+sudo systemctl reset-failed
+playbook health-dry-run site.yml --tags health --check --diff || fail "A dry run fails on a server without the health check"
+tests/target/apply --twice health
+[ ! -e "$old" ] || fail "The old disk warning is still there"
+tests/target/verify health
+too_full() { sudo sed -i "s/\"disk_percent\": [0-9]*/\"disk_percent\": $1/" /etc/homeserver-health.json; }
+too_full 99
+
+echo "--- A healthy server"
+all_ok "a login says in one line that all is well"
+
+echo "--- Failures that leave again"
+sudo systemd-run --quiet --wait --unit=health-test.service false || true
+shows "a failed service on the host" '^  - host: health-test\.service has failed, since [0-9]+ [A-Z]'
+sudo systemctl reset-failed health-test.service
+in_instance garage systemd-run --quiet --wait --unit=health-test.service false || true
+shows "a failed service in garage" '^  - garage: health-test\.service has failed'
+expect "only that one is left" "garage: health-test.service" "$(problems | sed 's/ has failed.*//')"
+in_instance garage systemctl reset-failed health-test.service
+all_ok "both have left again"
+
+drop_in=/run/systemd/system/pgbackrest-backup.service.d
+in_db sh -c "mkdir -p $drop_in && printf '[Service]\nExecStart=\nExecStart=/bin/false\n' >$drop_in/test.conf && systemctl daemon-reload"
+if in_db systemctl start pgbackrest-backup.service; then fail "The backup succeeded, so this test proves nothing"; fi
+shows "a failed backup" '^  - db: the backup has failed, since .*\. The newest one is from '
+in_db sh -c "rm -r $drop_in && systemctl daemon-reload"
+in_db systemctl start pgbackrest-backup.service
+all_ok "a new backup solves it"
+
+too_full 1
+shows "a disk that is too full" '^  - host: / is nearly full, since .* is used$'
+too_full 99
+all_ok "with enough space it leaves"
+
+echo "--- A deliberate stop"
+postgres=postgresql@$(in_db ls /etc/postgresql)-main.service
+# db first, because it archives to garage when it stops.
+in_db systemctl stop "$postgres"
+in_instance garage systemctl stop garage.service
+# systemd forgets a stopped postgresql@18-main, and then it is shown as postgresql@*.
+shows "Postgres was stopped" "^  - db: postgresql@([0-9]+-main|\*)\.service isn't running, since [0-9]+ [A-Z]"
+expect "both are listed, and nothing else" "garage: garage.service
+db: postgresql@" "$(problems | sed "s/ isn't running.*//; s/@.*/@/")"
+in_instance garage systemctl start garage.service
+in_db systemctl start "$postgres"
+all_ok "both run again"
+in_db systemctl --no-block restart "$postgres"
+all_ok "a restart is no problem"
+in_instance garage systemctl is-active --quiet garage.service || fail "garage doesn't run"
+in_db systemctl is-active --quiet "$postgres" || fail "Postgres doesn't run, so the check missed it"
+
+echo "--- A Postgres process is killed at db's memory cap"
+if in_db runuser -u postgres -- psql -XAtqc \
+  "select array_length(array_agg(repeat('x', 1000) || n), 1) from generate_series(1, 2000000) n"; then
+  fail "The query fits in db's memory, so this test proves nothing"
+fi
+killed="^  - db: it reached its memory cap, and the kernel killed "
+shows "a killed process" "$killed"
+# Postgres closes all connections, and then takes new ones.
+for try in {1..30}; do
+  ! in_db runuser -u postgres -- psql -XAtqc "select 1" >/dev/null 2>&1 || break
+  [ "$try" -lt 30 ] || fail "Postgres didn't recover"
+  sleep 1
+done
+shows "it stays when Postgres has recovered" "$killed"
+expect "nothing else tells of it" "0 1" "$(health --json | jq --raw-output '"\(.ongoing) \(.over)"')"
+health ack
+message=$(login)
+[[ $message == *"Health: all OK"* ]] || fail "Acknowledging it doesn't change the message at once: $message"
+all_ok "a new check doesn't bring it back"
+
+echo "--- verify notices when the server isn't checked any more"
+sudo systemctl disable --now homeserver-health.timer
+tests/target/verify --fails check_health_recent health
+sudo systemctl enable --now homeserver-health.timer
+tests/target/verify health

@@ -2,9 +2,12 @@
 # Backups of the database into Garage on a throwaway server: the pgbackrest role
 # applies on top of garage and database, a second run changes nothing, and verify
 # backs up and restores to a point in time. Backups carry on after the db container
-# is rebuilt, and after both containers restart for new settings (container-restart).
+# is rebuilt, after Garage and Postgres are killed or can't start (service-restart),
+# and after both containers restart for new settings (container-restart).
 # Settings that Postgres rejects never cause a restart, verify notices settings that
 # aren't in use, and the next run applies them.
+# Then the host reserve is applied to this server and put under load (host-reserve).
+# Last, the health line (health).
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
 
@@ -16,7 +19,7 @@ verify_backups() {
 }
 
 tests/target/packaged-incus-client
-tests/target/apply --twice base,incus,garage,database
+tests/target/apply --twice --skip purge base,incus,garage,database
 verify_backups database
 
 # --- The db container is deleted and rebuilt
@@ -40,8 +43,9 @@ expect "the earlier backups are still listed" "$before" "$(head -n -1 <<<"$after
 [[ $(tail -n 1 <<<"$after") == *[FD] ]] || fail "The nightly backup service made no backup: $after"
 echo "ok: the nightly backup service made a new backup"
 
-# --- Restarts of both containers for new settings
+# --- Garage and Postgres die, and both containers restart for new settings
 
+tests/integration/service-restart
 tests/integration/container-restart
 verify_backups garage,pgbackrest
 
@@ -101,3 +105,11 @@ tests/target/apply pgbackrest
 expect "the next run applies it" "900 30" "$(in_use)"
 expect "without a restart" "$before" "$(started)"
 verify_settings "verify accepts it then" pass
+
+# --- The host reserve, with all of this running
+
+tests/integration/host-reserve
+
+# --- The health line, which needs all these layers
+
+tests/integration/health

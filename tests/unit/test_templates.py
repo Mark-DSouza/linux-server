@@ -6,6 +6,7 @@ Shell scripts and systemd units also go through their linter, new ones included.
 """
 
 import configparser
+import json
 import os
 import re
 import shutil
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from render import secret, source, templates
+from render import REPO, secret, source, templates
 
 template = pytest.mark.template
 SCRIPTS = [t for t in templates() if re.match(r"#!.*\b(ba|da)?sh\b", source(t).read_text())]
@@ -77,6 +78,9 @@ def test_systemd_accepts_the_units(renderer, tool, tmp_path):
     directory = tmp_path / "etc/systemd/system"
     directory.mkdir(parents=True)
     units = [shutil.copy(renderer.template(name), directory) for name in UNITS]
+    drop_in = directory / "garage.service.d/restart.conf"
+    drop_in.parent.mkdir()
+    shutil.copy(renderer.template("incus/service-restart.conf.j2"), drop_in)
     for unit in units:
         for program in re.findall(r"^Exec\w+=[-+!@:]*(/\S+)", Path(unit).read_text(), re.MULTILINE):
             path = tmp_path / program.lstrip("/")
@@ -100,21 +104,23 @@ def test_wifi_power_saving_is_turned_off_when_the_interface_appears(rendered):
     assert unit["Install"]["WantedBy"] == device
 
 
-@template("base/motd-disk-usage.sh.j2")
-def test_login_message_warns_about_full_disks(rendered, fake):
-    path = fake("df", """cat <<'END'
-Filesystem     1024-blocks      Used Available Capacity Mounted on
-/dev/sda2          1992552    100000   1892552      84% /boot
-/dev/mapper/root 959786032 815818127 143967905      85% /
-END""")
-    warning = run("sh", rendered, PATH=path)
-    assert warning.returncode == 0
-    assert "85% or more used" in warning.stdout
-    assert "/ is 85% full (/dev/mapper/root)" in warning.stdout
-    assert "/boot" not in warning.stdout
+@template("base/homeserver-watchdog.service.j2")
+def test_watchdog_uses_the_chosen_driver_and_stays_on_during_a_shutdown(rendered):
+    unit = ini(rendered)
+    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-watchdog start softdog 180"
+    assert unit["Service"]["ExecStop"] == "/usr/local/sbin/homeserver-watchdog stop"
+    # Else it would be stopped at the start of a shutdown, and one that hangs would never end.
+    assert unit["Unit"]["DefaultDependencies"] == "no"
+    assert "Conflicts" not in unit["Unit"]
+    # Loading a driver may hang, and a oneshot service has no time limit of its own.
+    assert unit["Service"]["TimeoutStartSec"] == "60"
 
-    assert "/boot is 84% full" in run("sh", rendered, PATH=path, DISK_WARN_PERCENT="80").stdout
-    assert run("sh", rendered, PATH=path, DISK_WARN_PERCENT="90").stdout == ""
+
+@template("base/homeserver-watchdog.timer.j2")
+def test_watchdog_leaves_time_to_log_in_after_a_boot(rendered):
+    unit = ini(rendered)
+    assert unit["Timer"]["OnBootSec"] == "5min"
+    assert unit["Install"]["WantedBy"] == "timers.target"
 
 
 @template("base/netplan-ethernet.yaml.j2")
@@ -181,11 +187,23 @@ def test_incus_preseed(rendered):
         "storage_pools": [{"name": "default", "driver": "btrfs", "config": {"size": "300GiB"}}],
         "profiles": [{
             "name": "default",
+            "config": {"boot.autorestart": "true", "limits.memory": "256MiB", "limits.processes": "500", "limits.cpu.allowance": "5%"},
             "devices": {
                 "root": {"type": "disk", "path": "/", "pool": "default"},
                 "eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"},
             },
         }],
+    }
+
+
+@template("incus/service-restart.conf.j2")
+def test_a_service_that_dies_is_restarted_a_limited_number_of_times(rendered):
+    assert ini(rendered) == {
+        "Unit": {"StartLimitIntervalSec": "1h", "StartLimitBurst": "10"},
+        # Whatever ExecStop says afterwards, a service that ended by itself without an error was stopped on purpose.
+        # And one that lost a process to the OOM killer goes on: Postgres recovers from that itself.
+        "Service": {"Restart": "on-failure", "RestartSec": "10s", "RestartPreventExitStatus": "0",
+                    "OOMPolicy": "continue"},
     }
 
 
@@ -336,3 +354,36 @@ def test_postgres_accepts_its_config(renderer, tool, tmp_path):
         run(postgres / "pg_ctl", "stop", "-w", "-m", "fast", "-D", cluster)
     # The four rules of pg_hba.conf and the one added above.
     assert result.stdout.splitlines() == ["5", "pgbackrest --stanza=main archive-push %p"]
+
+
+# --- health ---
+
+@template("health/homeserver-health.json.j2")
+def test_health_check_settings(rendered):
+    assert json.loads(rendered.read_text()) == {
+        "disk_percent": 85,
+        "valid_minutes": 15,
+        "containers": [{"name": "garage", "service": "garage.service"}, {"name": "db", "service": "postgresql@*.service"}],
+        "backup": {"container": "db", "unit": "pgbackrest-backup.service", "stanza": "main", "max_age_hours": 26},
+    }
+
+
+@template("health/homeserver-health.service.j2")
+def test_health_check_service(rendered):
+    unit = ini(rendered)
+    assert unit["Service"]["ExecStart"] == "/usr/local/sbin/homeserver-health check"
+    # A oneshot service has no time limit of its own, and one that hangs would be the last.
+    assert unit["Service"]["TimeoutStartSec"] == "5min"
+    # Python's errors have to pass the filter that keeps the rest out of the journal.
+    assert (unit["Service"]["SyslogLevel"], unit["Service"]["LogLevelMax"]) == ("err", "notice")
+
+
+@template("health/homeserver-health.timer.j2")
+def test_health_check_runs_soon_after_a_boot_and_then_regularly(rendered):
+    unit = ini(rendered)
+    # The login message tells people to wait for this one.
+    assert unit["Timer"]["OnBootSec"] == "3min"
+    assert "3 minutes after a start" in (REPO / "roles/health/files/login-message.sh").read_text()
+    # A result counts for longer than it takes to get the next one.
+    assert unit["Timer"]["OnUnitInactiveSec"] == "5min"
+    assert unit["Install"]["WantedBy"] == "timers.target"

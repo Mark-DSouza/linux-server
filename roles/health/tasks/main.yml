@@ -1,0 +1,59 @@
+# The health line: every login shows whether the server is healthy, or what is wrong.
+# A timer runs the check in the background, and the login only prints its last result.
+# Applied last, so that the first check finds everything in place.
+- name: Install the health check
+  ansible.builtin.copy:
+    src: homeserver-health.py
+    dest: /usr/local/sbin/homeserver-health
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Check the server's health
+
+- name: Write the health check's settings
+  ansible.builtin.template:
+    src: homeserver-health.json.j2
+    dest: /etc/homeserver-health.json
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Check the server's health
+
+- name: Install the health check's units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [homeserver-health.service, homeserver-health.timer]
+  notify:
+    - Restart the health check's timer
+    - Check the server's health
+
+# 99: at the end, just above the prompt.
+- name: Show the health line at login
+  ansible.builtin.copy:
+    src: login-message.sh
+    dest: /etc/update-motd.d/99-homeserver-health
+    owner: root
+    group: root
+    mode: "0755"
+
+# Until December 2026 the base role had this one. The health line includes it.
+- name: Remove the old disk warning
+  ansible.builtin.file:
+    path: /etc/update-motd.d/60-homeserver-disk-usage
+    state: absent
+
+- name: Check the server's health regularly
+  ansible.builtin.systemd_service:
+    name: homeserver-health.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  # A dry run hasn't installed a unit that is new, so it can't start it.
+  register: health_timer
+  failed_when: >-
+    health_timer is failed and
+    not (ansible_check_mode and 'Could not find the requested service' in health_timer.msg | default(''))

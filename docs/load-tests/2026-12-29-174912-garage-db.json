@@ -1,0 +1,826 @@
+{
+  "id": "20261229t174912-da61",
+  "tests": [
+    "garage",
+    "db"
+  ],
+  "version": "ae32356",
+  "started": "2026-12-29T17:49:12+00:00",
+  "outcome": "finished",
+  "why": "",
+  "settings": {
+    "tests": [
+      "garage",
+      "db"
+    ],
+    "version": "ae32356",
+    "ignore": [],
+    "during_backup": false,
+    "max_minutes": 120,
+    "require_temperature": true,
+    "host_seconds": 30,
+    "step_seconds": 60,
+    "gain": 0.1,
+    "limits": {
+      "temperature_c": 85,
+      "written_gb": 100,
+      "disk_free_gib": 20,
+      "memory_available_mib": 256,
+      "ssh_login_s": 5,
+      "ssh_silent_s": 120,
+      "measurement_s": 30
+    },
+    "backup": {
+      "container": "db",
+      "service": "pgbackrest-backup.service",
+      "time": "02:30",
+      "minutes": 60,
+      "full_day": "Sun",
+      "stanza": "main",
+      "load": true,
+      "load_minutes": 15
+    },
+    "container": {
+      "image": "images:ubuntu/26.04",
+      "memory": "256MiB"
+    },
+    "containers": {
+      "memory_mib": 256,
+      "memory_left_mib": 768,
+      "launch_s": 120,
+      "most": 30
+    },
+    "combined": {
+      "seconds": 120,
+      "clients": 4,
+      "connections": 4
+    },
+    "wsl": {
+      "mib": 64
+    },
+    "disk": {
+      "mib": 2048
+    },
+    "garage": {
+      "container": "garage",
+      "endpoint": "http://10.77.0.10:3900",
+      "region": "garage",
+      "connections": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "small": {
+        "kib": 128,
+        "count": 2048
+      },
+      "large": {
+        "kib": 8192,
+        "count": 64
+      }
+    },
+    "db": {
+      "container": "db",
+      "address": "10.77.0.20",
+      "port": 5432,
+      "scale": 40,
+      "reads_per_write": 3,
+      "clients": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16,
+        24
+      ]
+    },
+    "id": "20261229t174912-da61"
+  },
+  "results": {
+    "garage small upload": {
+      "title": "Uploads of small objects (128 KiB) to garage",
+      "load": "connections",
+      "work": "objects/s",
+      "steps": [
+        {
+          "load": 1,
+          "throughput": 10.4,
+          "response_ms": {
+            "upload": {
+              "average": 190.87,
+              "p95": 656.52
+            }
+          },
+          "server": {
+            "cpu_busy": 0.158,
+            "disk_busy": 0.799,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 62.25,
+            "memory_available": 2593161216,
+            "ssh_login_s": 1.8,
+            "disk_written": 624291840
+          }
+        },
+        {
+          "load": 2,
+          "throughput": 12.2,
+          "response_ms": {
+            "upload": {
+              "average": 270.48,
+              "p95": 906.08
+            }
+          },
+          "server": {
+            "cpu_busy": 0.147,
+            "disk_busy": 0.796,
+            "memory_waiting": 0.001,
+            "cpu_temp_c": 61.25,
+            "memory_available": 2607210496,
+            "ssh_login_s": 2.23,
+            "disk_written": 640729088
+          }
+        },
+        {
+          "load": 4,
+          "throughput": 18.2,
+          "response_ms": {
+            "upload": {
+              "average": 281.23,
+              "p95": 779.23
+            }
+          },
+          "server": {
+            "cpu_busy": 0.161,
+            "disk_busy": 0.798,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 62.25,
+            "memory_available": 2600783872,
+            "ssh_login_s": 1.9,
+            "disk_written": 713981952
+          }
+        },
+        {
+          "load": 8,
+          "throughput": 20.7,
+          "response_ms": {
+            "upload": {
+              "average": 414.65,
+              "p95": 925.48
+            }
+          },
+          "server": {
+            "cpu_busy": 0.158,
+            "disk_busy": 0.808,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 62.125,
+            "memory_available": 2602868736,
+            "ssh_login_s": 2.18,
+            "disk_written": 725684224
+          }
+        },
+        {
+          "load": 16,
+          "throughput": 19.1,
+          "response_ms": {
+            "upload": {
+              "average": 855.31,
+              "p95": 1713.05
+            }
+          },
+          "server": {
+            "cpu_busy": 0.16,
+            "disk_busy": 0.818,
+            "memory_waiting": 0.004,
+            "cpu_temp_c": 61.75,
+            "memory_available": 2593333248,
+            "ssh_login_s": 1.8,
+            "disk_written": 710098944
+          }
+        }
+      ],
+      "saturation": {
+        "load": 8,
+        "throughput": 20.7,
+        "response_ms": {
+          "upload": {
+            "average": 414.65,
+            "p95": 925.48
+          }
+        },
+        "server": {
+          "cpu_busy": 0.158,
+          "disk_busy": 0.808,
+          "memory_waiting": 0.002,
+          "cpu_temp_c": 62.125,
+          "memory_available": 2602868736,
+          "ssh_login_s": 2.18,
+          "disk_written": 725684224
+        },
+        "reached": true,
+        "ran_out": []
+      }
+    },
+    "garage small download": {
+      "title": "Downloads of small objects (128 KiB) from garage",
+      "load": "connections",
+      "work": "objects/s",
+      "steps": [
+        {
+          "load": 1,
+          "throughput": 24.5,
+          "response_ms": {
+            "download": {
+              "average": 57.58,
+              "p95": 194.61
+            }
+          },
+          "server": {
+            "cpu_busy": 0.149,
+            "disk_busy": 0.924,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 59.875,
+            "memory_available": 2614013952,
+            "ssh_login_s": 1.6,
+            "disk_written": 478679040
+          }
+        },
+        {
+          "load": 2,
+          "throughput": 63.4,
+          "response_ms": {
+            "download": {
+              "average": 47.65,
+              "p95": 174.54
+            }
+          },
+          "server": {
+            "cpu_busy": 0.207,
+            "disk_busy": 0.929,
+            "memory_waiting": 0.009,
+            "cpu_temp_c": 52.75,
+            "memory_available": 2622316544,
+            "ssh_login_s": 0.97,
+            "disk_written": 267649024
+          }
+        },
+        {
+          "load": 4,
+          "throughput": 115.1,
+          "response_ms": {
+            "download": {
+              "average": 49.1,
+              "p95": 166.88
+            }
+          },
+          "server": {
+            "cpu_busy": 0.283,
+            "disk_busy": 0.993,
+            "memory_waiting": 0.015,
+            "cpu_temp_c": 61.5,
+            "memory_available": 2624188416,
+            "ssh_login_s": 1.83,
+            "disk_written": 62562304
+          }
+        },
+        {
+          "load": 8,
+          "throughput": 116.2,
+          "response_ms": {
+            "download": {
+              "average": 103.71,
+              "p95": 371.85
+            }
+          },
+          "server": {
+            "cpu_busy": 0.279,
+            "disk_busy": 0.998,
+            "memory_waiting": 0.03,
+            "cpu_temp_c": 61.5,
+            "memory_available": 2627899392,
+            "ssh_login_s": 0.9,
+            "disk_written": 58626048
+          }
+        },
+        {
+          "load": 16,
+          "throughput": 116.2,
+          "response_ms": {
+            "download": {
+              "average": 190.03,
+              "p95": 615.19
+            }
+          },
+          "server": {
+            "cpu_busy": 0.276,
+            "disk_busy": 0.999,
+            "memory_waiting": 0.027,
+            "cpu_temp_c": 54.375,
+            "memory_available": 2626506752,
+            "ssh_login_s": 2.63,
+            "disk_written": 57081856
+          }
+        }
+      ],
+      "saturation": {
+        "load": 4,
+        "throughput": 115.1,
+        "response_ms": {
+          "download": {
+            "average": 49.1,
+            "p95": 166.88
+          }
+        },
+        "server": {
+          "cpu_busy": 0.283,
+          "disk_busy": 0.993,
+          "memory_waiting": 0.015,
+          "cpu_temp_c": 61.5,
+          "memory_available": 2624188416,
+          "ssh_login_s": 1.83,
+          "disk_written": 62562304
+        },
+        "reached": true,
+        "ran_out": [
+          "disk"
+        ]
+      }
+    },
+    "garage large upload": {
+      "title": "Uploads of large objects (8 MiB) to garage",
+      "load": "connections",
+      "work": "MB/s",
+      "steps": [
+        {
+          "load": 1,
+          "throughput": 10.8,
+          "response_ms": {
+            "upload": {
+              "average": 767.14,
+              "p95": 1969.46
+            }
+          },
+          "server": {
+            "cpu_busy": 0.189,
+            "disk_busy": 0.841,
+            "memory_waiting": 0.018,
+            "cpu_temp_c": 62.5,
+            "memory_available": 2559483904,
+            "ssh_login_s": 2.26,
+            "disk_written": 968945664
+          }
+        },
+        {
+          "load": 2,
+          "throughput": 12.7,
+          "response_ms": {
+            "upload": {
+              "average": 1284.21,
+              "p95": 2961.76
+            }
+          },
+          "server": {
+            "cpu_busy": 0.198,
+            "disk_busy": 0.767,
+            "memory_waiting": 0.007,
+            "cpu_temp_c": 62.25,
+            "memory_available": 2523222016,
+            "ssh_login_s": 2.27,
+            "disk_written": 1124802560
+          }
+        },
+        {
+          "load": 4,
+          "throughput": 14.7,
+          "response_ms": {
+            "upload": {
+              "average": 2221.86,
+              "p95": 3718.45
+            }
+          },
+          "server": {
+            "cpu_busy": 0.216,
+            "disk_busy": 0.802,
+            "memory_waiting": 0.008,
+            "cpu_temp_c": 63.625,
+            "memory_available": 2480685056,
+            "ssh_login_s": 2.32,
+            "disk_written": 1229303808
+          }
+        },
+        {
+          "load": 8,
+          "throughput": 17.2,
+          "response_ms": {
+            "upload": {
+              "average": 3678.55,
+              "p95": 5919.41
+            }
+          },
+          "server": {
+            "cpu_busy": 0.252,
+            "disk_busy": 0.877,
+            "memory_waiting": 0.031,
+            "cpu_temp_c": 64.125,
+            "memory_available": 2433519616,
+            "ssh_login_s": 1.01,
+            "disk_written": 1470754816
+          }
+        },
+        {
+          "load": 16,
+          "throughput": 15.1,
+          "response_ms": {
+            "upload": {
+              "average": 8052.1,
+              "p95": 16876.71
+            }
+          },
+          "server": {
+            "cpu_busy": 0.237,
+            "disk_busy": 0.769,
+            "memory_waiting": 0.041,
+            "cpu_temp_c": 64.5,
+            "memory_available": 2252005376,
+            "ssh_login_s": 1.83,
+            "disk_written": 1266782208
+          }
+        }
+      ],
+      "saturation": {
+        "load": 8,
+        "throughput": 17.2,
+        "response_ms": {
+          "upload": {
+            "average": 3678.55,
+            "p95": 5919.41
+          }
+        },
+        "server": {
+          "cpu_busy": 0.252,
+          "disk_busy": 0.877,
+          "memory_waiting": 0.031,
+          "cpu_temp_c": 64.125,
+          "memory_available": 2433519616,
+          "ssh_login_s": 1.01,
+          "disk_written": 1470754816
+        },
+        "reached": true,
+        "ran_out": []
+      }
+    },
+    "garage large download": {
+      "title": "Downloads of large objects (8 MiB) from garage",
+      "load": "connections",
+      "work": "MB/s",
+      "steps": [
+        {
+          "load": 1,
+          "throughput": 17.5,
+          "response_ms": {
+            "download": {
+              "average": 499.61,
+              "p95": 1134.35
+            }
+          },
+          "server": {
+            "cpu_busy": 0.17,
+            "disk_busy": 0.881,
+            "memory_waiting": 0.045,
+            "cpu_temp_c": 61.5,
+            "memory_available": 2495119360,
+            "ssh_login_s": 1.81,
+            "disk_written": 357687296
+          }
+        },
+        {
+          "load": 2,
+          "throughput": 44.5,
+          "response_ms": {
+            "download": {
+              "average": 403.48,
+              "p95": 940.72
+            }
+          },
+          "server": {
+            "cpu_busy": 0.264,
+            "disk_busy": 0.902,
+            "memory_waiting": 0.015,
+            "cpu_temp_c": 63.625,
+            "memory_available": 2596220928,
+            "ssh_login_s": 2.77,
+            "disk_written": 25890816
+          }
+        },
+        {
+          "load": 4,
+          "throughput": 43.3,
+          "response_ms": {
+            "download": {
+              "average": 784.83,
+              "p95": 1600.61
+            }
+          },
+          "server": {
+            "cpu_busy": 0.26,
+            "disk_busy": 0.995,
+            "memory_waiting": 0.019,
+            "cpu_temp_c": 64.0,
+            "memory_available": 2627092480,
+            "ssh_login_s": 1.78,
+            "disk_written": 18022400
+          }
+        },
+        {
+          "load": 8,
+          "throughput": 48.4,
+          "response_ms": {
+            "download": {
+              "average": 1384.07,
+              "p95": 2627.58
+            }
+          },
+          "server": {
+            "cpu_busy": 0.276,
+            "disk_busy": 0.998,
+            "memory_waiting": 0.055,
+            "cpu_temp_c": 61.875,
+            "memory_available": 2633228288,
+            "ssh_login_s": 1.74,
+            "disk_written": 30875648
+          }
+        }
+      ],
+      "saturation": {
+        "load": 2,
+        "throughput": 44.5,
+        "response_ms": {
+          "download": {
+            "average": 403.48,
+            "p95": 940.72
+          }
+        },
+        "server": {
+          "cpu_busy": 0.264,
+          "disk_busy": 0.902,
+          "memory_waiting": 0.015,
+          "cpu_temp_c": 63.625,
+          "memory_available": 2596220928,
+          "ssh_login_s": 2.77,
+          "disk_written": 25890816
+        },
+        "reached": true,
+        "ran_out": [
+          "disk"
+        ]
+      }
+    },
+    "db": {
+      "title": "Mixed reads and writes on db",
+      "load": "clients",
+      "work": "transactions/s",
+      "steps": [
+        {
+          "load": 1,
+          "throughput": 18.5,
+          "response_ms": {
+            "read": {
+              "average": 13.92,
+              "p95": 37.96
+            },
+            "write": {
+              "average": 165.39,
+              "p95": 328.39
+            }
+          },
+          "server": {
+            "cpu_busy": 0.082,
+            "disk_busy": 0.944,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.625,
+            "memory_available": 2534285312,
+            "ssh_login_s": 3.76,
+            "disk_written": 119214080
+          }
+        },
+        {
+          "load": 2,
+          "throughput": 21.4,
+          "response_ms": {
+            "read": {
+              "average": 30.63,
+              "p95": 71.55
+            },
+            "write": {
+              "average": 289.06,
+              "p95": 517.44
+            }
+          },
+          "server": {
+            "cpu_busy": 0.078,
+            "disk_busy": 0.987,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 59.125,
+            "memory_available": 2514956288,
+            "ssh_login_s": 2.92,
+            "disk_written": 119513088
+          }
+        },
+        {
+          "load": 3,
+          "throughput": 28.8,
+          "response_ms": {
+            "read": {
+              "average": 36.23,
+              "p95": 76.73
+            },
+            "write": {
+              "average": 318.57,
+              "p95": 487.81
+            }
+          },
+          "server": {
+            "cpu_busy": 0.054,
+            "disk_busy": 0.985,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 58.5,
+            "memory_available": 2505011200,
+            "ssh_login_s": 2.92,
+            "disk_written": 55218176
+          }
+        },
+        {
+          "load": 4,
+          "throughput": 33.5,
+          "response_ms": {
+            "read": {
+              "average": 40.58,
+              "p95": 86.24
+            },
+            "write": {
+              "average": 360.72,
+              "p95": 586.65
+            }
+          },
+          "server": {
+            "cpu_busy": 0.057,
+            "disk_busy": 0.987,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.25,
+            "memory_available": 2495528960,
+            "ssh_login_s": 0.88,
+            "disk_written": 47837184
+          }
+        },
+        {
+          "load": 6,
+          "throughput": 38.6,
+          "response_ms": {
+            "read": {
+              "average": 56.58,
+              "p95": 135.57
+            },
+            "write": {
+              "average": 471.44,
+              "p95": 741.54
+            }
+          },
+          "server": {
+            "cpu_busy": 0.063,
+            "disk_busy": 0.991,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 50.375,
+            "memory_available": 2487611392,
+            "ssh_login_s": 0.94,
+            "disk_written": 50974720
+          }
+        },
+        {
+          "load": 8,
+          "throughput": 46.2,
+          "response_ms": {
+            "read": {
+              "average": 62.35,
+              "p95": 154.22
+            },
+            "write": {
+              "average": 521.1,
+              "p95": 883.59
+            }
+          },
+          "server": {
+            "cpu_busy": 0.063,
+            "disk_busy": 0.99,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 59.25,
+            "memory_available": 2485604352,
+            "ssh_login_s": 0.96,
+            "disk_written": 45838336
+          }
+        },
+        {
+          "load": 12,
+          "throughput": 54.8,
+          "response_ms": {
+            "read": {
+              "average": 65.7,
+              "p95": 171.7
+            },
+            "write": {
+              "average": 684.57,
+              "p95": 1199.16
+            }
+          },
+          "server": {
+            "cpu_busy": 0.074,
+            "disk_busy": 0.987,
+            "memory_waiting": 0.0,
+            "cpu_temp_c": 60.0,
+            "memory_available": 2475347968,
+            "ssh_login_s": 1.1,
+            "disk_written": 53653504
+          }
+        },
+        {
+          "load": 16,
+          "throughput": 51.7,
+          "response_ms": {
+            "read": {
+              "average": 106.4,
+              "p95": 260.81
+            },
+            "write": {
+              "average": 925.2,
+              "p95": 1741.36
+            }
+          },
+          "server": {
+            "cpu_busy": 0.074,
+            "disk_busy": 0.989,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 57.625,
+            "memory_available": 2457763840,
+            "ssh_login_s": 0.96,
+            "disk_written": 51580928
+          }
+        },
+        {
+          "load": 24,
+          "throughput": 60.8,
+          "response_ms": {
+            "read": {
+              "average": 114.61,
+              "p95": 284.22
+            },
+            "write": {
+              "average": 1226.58,
+              "p95": 2546.26
+            }
+          },
+          "server": {
+            "cpu_busy": 0.081,
+            "disk_busy": 0.985,
+            "memory_waiting": 0.002,
+            "cpu_temp_c": 59.5,
+            "memory_available": 2446794752,
+            "ssh_login_s": 1.05,
+            "disk_written": 45678592
+          }
+        }
+      ],
+      "saturation": {
+        "load": 24,
+        "throughput": 60.8,
+        "response_ms": {
+          "read": {
+            "average": 114.61,
+            "p95": 284.22
+          },
+          "write": {
+            "average": 1226.58,
+            "p95": 2546.26
+          }
+        },
+        "server": {
+          "cpu_busy": 0.081,
+          "disk_busy": 0.985,
+          "memory_waiting": 0.002,
+          "cpu_temp_c": 59.5,
+          "memory_available": 2446794752,
+          "ssh_login_s": 1.05,
+          "disk_written": 45678592
+        },
+        "reached": false,
+        "ran_out": []
+      }
+    }
+  },
+  "written": 16485306368,
+  "ended": "2026-12-29T18:27:08+00:00",
+  "left_behind": {},
+  "written_in_total": 22957309952
+}

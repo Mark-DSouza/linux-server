@@ -18,6 +18,8 @@
   force_handlers: true
   roles:
     - { role: base, tags: [base] }
+    # Before the services it protects: settings for one that isn't there yet do nothing.
+    - { role: host_reserve, tags: [host_reserve] }
     - { role: tailscale, tags: [tailscale] }
     - { role: incus, tags: [incus] }
     - { role: garage, tags: [garage] }
@@ -47,6 +49,18 @@
         name: pgbackrest
       tags: [pgbackrest]
 
+    - name: Apply the settings that are still pending
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
+
+# Last, so that its first check finds everything in place.
+- name: Show at login whether the server is healthy
+  hosts: homeserver
+  gather_facts: false
+  force_handlers: true
+  roles:
+    - { role: health, tags: [health] }
+  tasks:
     - name: Apply the settings that are still pending
       ansible.builtin.meta: flush_handlers
       tags: [always]

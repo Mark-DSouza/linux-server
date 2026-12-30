@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# The host reserve, on a server that already runs db and garage: tests/integration/backup
+# runs this on its server.
+# - The role applies while someone is logged in. The login stays, no service restarts, and
+#   the settings for SSH, the firewall and the network are as before.
+# - When memory is reclaimed, a protected login keeps its memory. A process with the same
+#   protection, but not on its parent, loses it.
+# - The CPU goes to the host first, then db, garage and the others. One container alone
+#   gets all of it.
+# - New logins stay quick while every container is busy on every CPU, and while the
+#   containers use up the container total. No host service is killed.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+incus() { ~/.local/bin/incus "$@"; }
+cgroups=/sys/fs/cgroup
+memory_min() { cat "$cgroups/$1/memory.min"; }
+services() {
+  systemctl show --property=Id,MainPID,NRestarts,ActiveEnterTimestampMonotonic \
+    ssh incus dbus systemd-logind systemd-networkd systemd-resolved systemd-journald
+}
+ssh_to_server=(tests/target/from-lan ssh -o BatchMode=yes -o ConnectTimeout=30 "root@$TARGET_ADDRESS")
+logins() { # logins <while what>: 5 new ones, each within 10 seconds
+  local start took slowest=0
+  for _ in {1..5}; do
+    start=$(date +%s%3N)
+    "${ssh_to_server[@]}" true </dev/null || fail "$1: a new login failed"
+    took=$(($(date +%s%3N) - start))
+    [ "$took" -le 10000 ] || fail "$1: a new login took $took ms"
+    [ "$took" -le "$slowest" ] || slowest=$took
+  done
+  echo "ok: $1: new logins take at most $slowest ms"
+}
+
+echo "--- Applying it to a running server"
+
+# A login that stays open. ask <command>: run it there, with its one line of output in $answer.
+coproc login { exec "${ssh_to_server[@]}" bash; }
+login_in=${login[1]} login_out=${login[0]}
+ask() {
+  echo "$1" >&"$login_in"
+  read -r -t 30 answer <&"$login_out" || fail "The login that was open doesn't answer: $1"
+}
+# Changes to files, by the time of any change to them, and what is in use.
+access() {
+  sudo find /etc/ssh /etc/ufw /etc/netplan -type f -printf '%p %C@\n' | sort
+  sudo sshd -T
+  sudo ufw status verbose
+}
+ask "sed -n 's/^0:://p' /proc/self/cgroup"
+session=$answer
+[[ $session == /user.slice/user-0.slice/session-*.scope ]] || fail "The login isn't a session of its own: $session"
+ask 'echo $$'
+shell=$answer
+expect "before: nothing is protected" "0 0 0" "$(memory_min system.slice) $(memory_min system.slice/ssh.service) $(memory_min "$session")"
+services_before=$(services)
+access_before=$(access)
+
+tests/target/apply --twice host_reserve
+ask 'echo $$'
+expect "the login is still open" "$shell" "$answer"
+expect "and protected now" $((64 << 20)) "$(memory_min "$session")"
+expect "no service was restarted" "$services_before" "$(services)"
+expect "the settings for SSH, the firewall and the network are unchanged" "$access_before" "$(access)"
+tests/target/verify host_reserve
+
+echo "--- Memory is reclaimed"
+
+# A process that holds 24 MiB and doesn't use it.
+hold="taken = b'x' * (24 << 20); import time; time.sleep(900)"
+held() { awk '/^RssAnon:/ {print int($2 / 1024)}' "/proc/$1/status"; }
+ask "python3 -c \"$hold\" >/dev/null 2>&1 & echo \$!"
+protected=$answer
+# It has the protection itself, but its parent hasn't.
+sudo systemd-run --quiet --unit=unprotected --slice=unprotected.slice --property=MemoryMin=64M python3 -c "$hold"
+unprotected=$(systemctl show --property=MainPID --value unprotected)
+for try in {1..30}; do
+  [ "$(held "$protected")" -lt 24 ] || [ "$(held "$unprotected")" -lt 24 ] || break
+  [ "$try" -lt 30 ] || fail "The two processes don't take their memory"
+  sleep 1
+done
+expect "the setting is there without its parent's" "$((64 << 20)) 0" \
+  "$(memory_min unprotected.slice/unprotected.service) $(memory_min unprotected.slice)"
+units=(init.scope system.slice/{ssh,incus,systemd-logind,systemd-journald}.service)
+declare -A kept
+for unit in "${units[@]}"; do
+  current=$(cat "$cgroups/$unit/memory.current")
+  kept[$unit]=$((current < $(memory_min "$unit") ? current : $(memory_min "$unit")))
+done
+# As when memory is short, from every group on the server. Mostly what would go to swap.
+for try in {1..60}; do
+  [ "$(held "$unprotected")" -ge 6 ] || break
+  [ "$try" -lt 60 ] || fail "Reclaiming memory doesn't reach the unprotected process, so this test proves nothing"
+  # Fails if it finds less than this.
+  echo "256M swappiness=200" | sudo tee "$cgroups/memory.reclaim" >/dev/null 2>&1 || true
+done
+echo "The unprotected process still has $(held "$unprotected") of 24 MiB, the protected one $(held "$protected")"
+[ "$(held "$protected")" -ge 20 ] || fail "The login lost its memory"
+echo "ok: a login keeps its memory, and a process without protection on its parent doesn't"
+for unit in "${units[@]}"; do
+  current=$(cat "$cgroups/$unit/memory.current")
+  # A little can be freed by the service itself.
+  [ "$current" -ge $((kept[$unit] * 8 / 10)) ] || fail "$unit has $current bytes left of the ${kept[$unit]} that are protected"
+done
+echo "ok: ${units[*]} keep what is protected"
+sudo systemctl stop unprotected
+ask "kill $protected; echo killed"
+
+echo "--- Every container is busy"
+
+total=$(incus project get homeserver:default limits.memory)
+# What is left of the container total. Less 512 MiB, because this server also runs the
+# test itself and the runner's own services.
+cap=$((${total%MiB} - 512 - 256 - 256 - 512))
+launches=()
+launch() {
+  incus launch images:ubuntu/26.04 "homeserver:$1" --config security.nesting=true "${@:2}" </dev/null &
+  launches+=($!)
+}
+# Not at the same time for the first one: both would store the same image, and one fails.
+launch other
+wait "${launches[0]}" || fail "A container was not launched"
+launch large --config "limits.memory=${cap}MiB"
+for launched in "${launches[@]}"; do wait "$launched" || fail "A container was not launched"; done
+for instance in other large; do
+  # Its systemd may still be starting.
+  for try in {1..30}; do
+    ! in_instance "$instance" systemd-run --quiet true || break
+    [ "$try" -lt 30 ] || fail "$instance doesn't start a service"
+    sleep 1
+  done
+done
+
+# shellcheck disable=SC2016  # expanded by the shell that runs it
+burn=(systemd-run --quiet --unit=burn sh -c 'for cpu in $(seq "$(nproc)"); do while :; do :; done & done; wait')
+# shares <group>...: the CPU time that each gets, in percent of all CPUs, over
+# 25 seconds. The kernel first needs a moment to spread new work over the CPUs.
+shares() {
+  python3 - "$@" <<'END'
+import os, sys, time
+
+def used():
+    return [int(open(f"/sys/fs/cgroup/{group}/cpu.stat").readline().split()[1]) for group in sys.argv[1:]]
+
+time.sleep(5)
+before, start = used(), time.monotonic()
+time.sleep(25)
+available = (time.monotonic() - start) * os.cpu_count() * 1e6
+print(*(round(100 * (now - then) / available) for now, then in zip(used(), before)))
+END
+}
+in_instance other "${burn[@]}"
+read -r alone < <(shares lxc.payload.other)
+[ "$alone" -ge 75 ] || fail "A container that is busy alone gets only $alone% of the CPU"
+echo "ok: a container that is busy alone gets $alone% of the CPU"
+
+for instance in db garage large; do in_instance "$instance" "${burn[@]}"; done
+read -r db garage other large < <(shares lxc.payload.{db,garage,other,large})
+result="db $db%, garage $garage%, the others $other% and $large%"
+# With the weights 100, 50, 5 and 5.
+{ [ $((db * 2)) -ge $((garage * 3)) ] && [ "$garage" -ge $((other * 4)) ] && [ "$garage" -ge $((large * 4)) ] \
+  && [ "$garage" -ge 20 ]; } || fail "The CPU isn't shared in the order of priority: $result"
+echo "ok: with every container busy, $result"
+logins "with every container busy on every CPU"
+
+sudo "${burn[@]}"
+read -r host db garage other large < <(shares system.slice lxc.payload.{db,garage,other,large})
+result="the host $host%, all containers $((db + garage + other + large))%"
+[ "$host" -ge 70 ] || fail "The host doesn't go first: $result"
+echo "ok: with the host busy too, $result"
+sudo systemctl stop burn
+for instance in db garage other large; do in_instance "$instance" systemctl stop burn; done
+
+echo "--- The containers use up the container total"
+
+kills() { sed -n 's/^oom_kill //p' /proc/vmstat; }
+kills_before=$(kills)
+services_before=$(services)
+# A file in memory. It counts for the container, and a container can't swap.
+fill=$((cap * 95 / 100))
+in_instance large sh -c "mount -t tmpfs -o size=100% tmpfs /mnt && head -c ${fill}M /dev/zero >/mnt/fill"
+[ "$(($(cat $cgroups/lxc.payload.large/memory.current) >> 20))" -ge "$fill" ] || fail "The container didn't take its memory"
+free --mebi
+logins "with the containers' memory in use"
+expect "nothing was killed" "$kills_before" "$(kills)"
+expect "the host's services carry on" "$services_before" "$(services)"
+
+incus delete --force homeserver:other homeserver:large
+ask 'echo $$'
+expect "the first login was open all along" "$shell" "$answer"
+echo exit >&"$login_in"

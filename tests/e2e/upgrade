@@ -2,8 +2,10 @@
 # An update of the server, as it really happens: the previous version is applied to
 # a throwaway server, data is written, and this version is applied on top. A further
 # run changes nothing, the rows, objects and backups from before are still there, a
-# new backup succeeds, and verify accepts the result. tests/starting-version says
-# which version is the previous one.
+# new backup succeeds, and verify accepts the result. A container that someone
+# launched without a memory cap has got one, and db has its process limit and CPU
+# weight. Neither was restarted for that. tests/starting-version says which version is
+# the previous one.
 #
 # The previous version only applies its own site.yml. Everything else is this
 # version's: the test target and its secrets, verify.yml and the list of its checks.
@@ -47,11 +49,22 @@ in_db runuser -u postgres -- pgbackrest --stanza=main --type="diff" backup
 before=$(backups)
 expect "there are two backups" 2 "$(wc -l <<<"$before")"
 
+# A container that someone launched themselves, without a memory cap.
+incus() { ~/.local/bin/incus "$@"; }
+booted() { incus query "homeserver:/1.0/instances/$1" | jq --raw-output .last_used_at; }
+incus launch images:ubuntu/26.04 homeserver:uncapped --config security.nesting=true </dev/null
+uncapped_booted=$(booted uncapped)
+db_booted=$(booted db)
+
 echo "--- The upgrade to $(git log -1 --format='%h %s')"
 tests/target/apply --twice all
 echo "The upgrade changed:"
 awk -F'\t' '$1 == "changed" {print "  " $2 ": " $4}' "$TARGET_STATE/apply.tsv"
 
+expect "the container without a cap has the default one now" $((256 << 20)) "$(in_instance uncapped cat /sys/fs/cgroup/memory.max)"
+expect "it was not restarted for that" "$uncapped_booted" "$(booted uncapped)"
+expect "db has its process limit and CPU weight" "1000 100" "$(in_db cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.weight | paste -sd ' ')"
+expect "it was not restarted for that either" "$db_booted" "$(booted db)"
 expect "the rows are still there" "1000|500500" "$(rows)"
 mkdir "$files"
 s3 wsl s3 cp --no-progress "$large" "$files/large"

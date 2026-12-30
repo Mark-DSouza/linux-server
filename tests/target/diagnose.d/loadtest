@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, for a server that has run a load test.
+[ -e /var/lib/homeserver-loadtest ] || exit 0
+set -x
+systemctl status --no-pager homeserver-loadtest
+journalctl --no-pager --lines=100 --unit=homeserver-loadtest
+ls -lR /var/lib/homeserver-loadtest
+cat /var/lib/homeserver-loadtest/created
+incus list
+incus exec garage -- garage bucket list
+incus exec garage -- garage key list
+incus operation list
+# The records of overload tests, without the logins (check.json).
+head -v -n 50 /home/runner/work/_temp/homeserver/sessions/log /home/runner/work/_temp/homeserver/sessions/*/{overload,health,server,wsl,writes}.json

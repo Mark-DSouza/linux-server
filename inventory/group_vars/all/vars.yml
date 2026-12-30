@@ -29,13 +29,108 @@ laptop_hardware: true
 wifi_interface: wlp2s0
 ethernet_interface: enp1s0
 
+# Packages that the server doesn't use, purged by the base role. README, "What was
+# removed", says why, and what else they are for.
+purge_packages:
+  - kdump-tools
+  - snapd
+  - networkd-dispatcher
+  - upower
+  - modemmanager
+  - multipath-tools
+  - rsyslog
+  - open-iscsi
+  - open-vm-tools
+  - lxd-installer
+  - lxd-agent-loader
+  - cloud-init
+  - cloud-init-base  # what the cloud-init package consists of
+  - packagekit
+  - software-properties-common  # add-apt-repository, which needs packagekit
+  - apport
+  - apport-core-dump-handler  # needs apport
+  - bolt
+# Of these, the ones to leave alone. Only CI has any.
+purge_exceptions: []
+# Metapackages that apt removes along with them. A run stops, and removes nothing,
+# if apt would remove any package that is in neither list.
+purge_metapackages: [ubuntu-server, ubuntu-server-minimal]
+# Packages that nothing else may hold on to once those metapackages are gone. They
+# are marked as manually installed, so `apt autoremove` leaves them.
+keep_packages:
+  - lvm2  # the root disk
+  - polkitd
+  - wpasupplicant  # Wi-Fi
+  - unattended-upgrades
+  - fwupd
+  - udisks2  # fwupd finds the EFI partition with it, and updates no UEFI firmware without
+  - sysstat
+  - systemd-resolved  # name resolution
+  - chrony  # the clock
+
 # ideapad battery conservation mode (charge limit ~60%). On since the battery
 # was replaced (2026-12-26).
 battery_conservation_mode: true
 
+# The watchdog restarts the server when systemd hasn't fed it for watchdog_timeout
+# seconds. The driver is softdog (part of the kernel) or sp5100_tco (the laptop's own
+# chip, which its firmware keeps disabled: tried on 2026-12-29). If the chosen one
+# gives no watchdog, softdog takes its place and verify fails. After changing it, run
+# `ansible-playbook site.yml --tags watchdog`.
+watchdog_driver: softdog
+# systemd feeds it at least every half of this, so a busy server has the other
+# half to get round to it. A normal reboot takes 90 seconds on top.
+watchdog_timeout: 180
+
 # Incus storage pool: the size of the sparse loop file on /, in Incus's units.
 # It only uses the space instances actually fill.
 incus_pool_size: 300GiB
+
+# Host reserve: the memory that containers can't take, kept for the kernel, SSH,
+# Tailscale and Incus. What is left of the RAM is the container total: the memory
+# caps of all containers together have to fit in it. In MiB or GiB.
+host_reserve_memory: 1GiB
+# The memory cap of a container launched without one.
+incus_default_memory: 256MiB
+
+# The part of the host reserve that also stays in RAM when memory is short, in MiB.
+# It covers what these use when idle, so that logins, the network and Incus keep
+# working. Together at most half of the host reserve, because the kernel and
+# all other services need the rest.
+host_protected_services:
+  - { unit: ssh.service, memory: 16 }
+  - { unit: tailscaled.service, memory: 48 }
+  - { unit: incus.service, memory: 144 }
+  - { unit: "netplan-wpa-{{ wifi_interface }}.service", memory: 8 }
+  - { unit: wpa_supplicant.service, memory: 4 }
+  - { unit: systemd-networkd.service, memory: 8 }
+  - { unit: systemd-resolved.service, memory: 12 }
+  # A login also waits for these three.
+  - { unit: systemd-logind.service, memory: 8 }
+  - { unit: dbus.service, memory: 4 }
+  - { unit: systemd-journald.service, memory: 16 }
+# The host's groups that compete with the containers. A service gets no more than
+# its parent, system.slice, so that has what they add up to.
+host_protected_groups:
+  - { unit: init.scope, memory: 32 }   # systemd itself, which starts every login session
+  - { unit: system.slice, memory: "{{ host_protected_services | sum(attribute='memory') }}" }
+  - { unit: user.slice, memory: 64 }   # all logins together
+
+# Who goes first when the CPU is busy, as weights: with everything competing, each
+# gets CPU time in proportion to its number. An idle CPU is free for all. The host is
+# its services, and separately its logins, so each of those has this weight.
+cpu_weight_host: 1000
+db_cpu_weight: 100
+# Its guaranteed share: with 10 other containers, a quarter of what the host leaves.
+garage_cpu_weight: 50
+incus_default_cpu_weight: 5
+
+# How many processes and threads a container can have. The kernel allows about 11,700
+# in all on the laptop. systemd in a container lets each service have 15% of the
+# container's limit, so db and garage, whose work is one service, get a higher one.
+incus_default_processes: 500
+db_processes: 1000
+garage_processes: 1000
 
 # Incus NAT bridge (incusbr0). Fixed so Tailscale can advertise it (#7).
 # Chosen to stay clear of the LAN (192.168.0.0/24), Tailscale (100.64.0.0/10)
@@ -52,10 +147,19 @@ incus_bridge_dhcp_ranges: 10.77.0.100-10.77.0.254
 incus_client_bin: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/bin/incus"
 incus_remote: homeserver
 
+# systemd restarts Garage and Postgres when their main process dies, after the
+# delay. After this many starts within the period, a service stays down as failed.
+# The period is long, so that this also stops one that fails minutes after each
+# start. Write times as systemd prints them (10s, 1min 30s, 1h): verify compares them.
+service_restart_delay: 10s
+service_restart_attempts: 10
+service_restart_period: 1h
+
 # Garage S3 (roles/garage), in the `garage` system container on incusbr0.
 # The fixed address (below the DHCP range) keeps the S3 endpoint stable.
 garage_instance: garage
 garage_ipv4: 10.77.0.10
+garage_memory: 256MiB
 garage_s3_port: 3900
 garage_s3_region: garage
 garage_s3_endpoint: "http://{{ garage_ipv4 }}:{{ garage_s3_port }}"

@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-# The site and verify playbooks parse, along with everything they import.
+# The site, verify, loadtest and overload playbooks parse, along with everything they import.
 set -euo pipefail
-ansible-playbook --syntax-check site.yml verify.yml
+ansible-playbook --syntax-check site.yml verify.yml loadtest.yml overload.yml

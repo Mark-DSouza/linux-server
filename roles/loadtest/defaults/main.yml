@@ -1,0 +1,142 @@
+# Settings of loadtest.yml. Change one for a single run with -e, for example
+#   ansible-playbook loadtest.yml -e loadtest_step_seconds=120
+
+# Which tests to run, in this order. Each is a file in files/homeserver-loadtest/tests.
+# containers goes first, because the container that makes the load for the others
+# would take the room of one. `backup` isn't here: it makes a real extra backup, so it
+# only runs when it's asked for by name.
+loadtest_tests: [containers, cpu, memory, disk, network, garage, db, combined, wsl]
+
+# How long each measurement of the host takes: the tests cpu, memory, disk and
+# network, and the parts of wsl. Below 50, because WSL doesn't log in while it measures the network in
+# both directions (see loadtest_ssh_silent_limit_s).
+loadtest_host_seconds: 30
+
+# `db` and `garage` raise the load step by step. A step that does less than loadtest_gain
+# (0.1 is 10%) more work than the best before it adds nothing. After two of those
+# in a row it is clear where the saturation point was.
+loadtest_step_seconds: 60
+loadtest_gain: 0.1
+
+# When a run stops by itself.
+loadtest_temperature_limit_c: 85
+# By all load tests so far, not just this one, to spare the disk.
+loadtest_written_limit_gb: 200
+loadtest_disk_free_limit_gib: 20
+loadtest_memory_limit_mib: 256
+# Two SSH logins in a row that take this long, or none from WSL for so long. The
+# second also ends a run that has lost WSL.
+loadtest_ssh_login_limit_s: 5
+loadtest_ssh_silent_limit_s: 120
+loadtest_max_minutes: 120
+# What to switch off: ssh, memory or both. Nothing else can be. An overload always does.
+loadtest_ignore: []
+
+# A run doesn't start if it could overlap with the nightly backup, which gets so
+# many minutes. With loadtest_during_backup it does.
+loadtest_during_backup: false
+loadtest_backup_minutes: 60
+
+# The temporary container that makes the load.
+loadtest_image: images:ubuntu/26.04
+loadtest_memory: 256MiB
+
+# `db`: pgbench, with so many reads for each write. A scale of 40 is 4 million
+# rows, about 600 MB: more than db has memory for, so reads need the disk too.
+loadtest_db_scale: 40
+loadtest_db_reads_per_write: 3
+loadtest_db_clients: [1, 2, 3, 4, 6, 8, 12, 16, 24]
+
+# `disk`: the size of the file on the host's filesystem, and of the one in the pool.
+loadtest_disk_mib: 2048
+
+# `garage`: objects in the scratch bucket, which are uploaded over and over. Together
+# the small ones, and the large ones, are as much as garage has memory for or more, so
+# downloads need the disk too. 8 MiB is a part of a larger upload with the AWS CLI.
+loadtest_garage_small_kib: 128
+loadtest_garage_small_count: 2048
+loadtest_garage_large_kib: 8192
+loadtest_garage_large_count: 64
+loadtest_garage_connections: [1, 2, 4, 8, 16]
+
+# `containers`: the memory cap of each one. The test stops when the container total has no
+# room for another. A server without a container total refuses none, so it also stops
+# while the next one could use its whole cap and still leave this much memory
+# available, when one took too long to launch, and after so many.
+loadtest_containers_memory: "{{ incus_default_memory }}"
+loadtest_containers_memory_left_mib: 768
+loadtest_containers_launch_limit_s: 120
+loadtest_containers_most: 30
+
+# `combined` and `backup`: how long each measurement takes, the clients on db, and the
+# connections to garage, half for uploads and half for downloads of small objects.
+loadtest_combined_seconds: 120
+loadtest_combined_clients: 4
+loadtest_combined_connections: 4
+# `backup`: whether there is load during the backup. Without it, a run makes a backup to
+# compare with. The load stops after so many minutes, even if the backup hasn't finished.
+loadtest_backup_load: true
+loadtest_backup_load_minutes: 15
+
+# `wsl`: the size of the object is what the network can move in loadtest_host_seconds,
+# but at most this.
+loadtest_wsl_mib: 64
+
+# Where the results go in WSL.
+loadtest_results_dir: "{{ playbook_dir }}/docs/load-tests"
+
+loadtest_program: /usr/local/lib/homeserver-loadtest/loadtest
+
+# --- overload.yml
+
+# Which overloads to run, in this order: names in loadtest_overloads. `backup` goes last, because it takes
+# the longest and makes a real extra backup.
+overloads: "{{ loadtest_overloads.keys() | list }}"
+
+# What each overload consists of. Fixed, so that one can be repeated exactly after a fix. The load is on for `seconds`,
+# and everything on the server ends after `minutes`, with the preparation. All containers have the default memory cap.
+#   containers   how many get the load below, or as many as the container total allows
+#   loops        busy loops in each
+#   memory_mib   what a program in each tries to hold. More than the cap, so the kernel kills it, over and over.
+#   processes    how many processes each tries to have. Less than the kernel's 11,700 for all together.
+#   writers      programs in each that make small writes that wait for the disk, next to one with a large file
+#   fill_gib     take disk space in steps of this, without writing, until it's refused or loadtest_disk_free_limit_gib is left
+#   services     pgbench on db and wrk on garage, with a scratch database and bucket
+#   launches     how many containers at a time are launched and deleted, over and over
+#   backup       the nightly backup's own service makes a backup meanwhile
+#   from_wsl     connections: clients that each keep a connection to db open. transfers: clients that each upload and
+#                download objects of object_kib.
+loadtest_overloads:
+  cpu: { seconds: 120, minutes: 8, containers: 4, loops: 8 }
+  memory: { seconds: 120, minutes: 8, containers: 8, memory_mib: 512 }
+  processes: { seconds: 90, minutes: 8, containers: 4, processes: 2500 }
+  disk_speed: { seconds: 120, minutes: 8, containers: 3, writers: 4 }
+  disk_space: { seconds: 60, minutes: 8, containers: 1, fill_gib: 5 }
+  network: { seconds: 90, minutes: 8, from_wsl: { transfers: 8, object_kib: 2048 } }
+  db_connections: { seconds: 90, minutes: 8, from_wsl: { connections: 60 } }
+  creating_containers: { seconds: 120, minutes: 8, launches: 4 }
+  everything: { seconds: 180, minutes: 20, containers: 2, loops: 8, memory_mib: 512, writers: 2, services: true, launches: 1,
+                from_wsl: { connections: 40 } }
+  backup: { seconds: 180, minutes: 20, containers: 2, loops: 8, memory_mib: 512, writers: 2, services: true, launches: 1,
+            from_wsl: { connections: 40 }, backup: true }
+
+# `services` needs less data than a load test, because the load doesn't have to be measured.
+loadtest_overload_data:
+  db: { scale: 10 }
+  garage: { small: { count: 512 }, large: { count: 2 } }
+  combined: { seconds: 10, clients: 8, connections: 8 }
+  # An overloaded server may take longer to measure itself. After this many seconds without that, the load ends.
+  limits: { measurement_s: 120 }
+
+# An overload fails if an SSH login takes longer than this, or if the server is healthy only later than this
+# after the load, in seconds. It waits longer than that, to see whether the server recovers at all.
+loadtest_overload_login_limit_s: 10
+loadtest_overload_recovery_limit_s: 300
+loadtest_overload_recovery_wait_s: 600
+
+# How long the server may take to get everything ready, and how long a stop tries to reach a busy server, in seconds.
+loadtest_overload_prepare_s: 600
+loadtest_overload_stop_s: 120
+
+# The records of the sessions, in WSL. loadtest_results_dir gets the verdicts.
+loadtest_overload_sessions: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/state/homeserver-overloads"

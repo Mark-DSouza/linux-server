@@ -1,0 +1,69 @@
+# Used by overload.yml only. files/overload/overload does the work, in WSL. The load runs in
+# the same systemd unit on the server as a load test, which ends and cleans up by itself.
+
+- name: Refuse a dry run
+  ansible.builtin.fail:
+    msg: An overload has no dry run
+  when: ansible_check_mode
+  tags: [always]
+
+- name: Check the names of the overloads
+  ansible.builtin.assert:
+    that:
+      - loadtest_chosen_overloads | length > 0
+      - loadtest_chosen_overloads | difference(loadtest_overloads.keys()) | length == 0
+    fail_msg: "Choose from: {{ loadtest_overloads.keys() | join(', ') }}"
+    quiet: true
+
+- name: Install the load test program
+  ansible.builtin.import_tasks: install.yml
+
+- name: How to follow the session
+  ansible.builtin.debug:
+    msg:
+      - "The next task says nothing until the end. To follow it, in another terminal: tail -F {{ loadtest_overload_sessions }}/log"
+      - "To stop: ansible-playbook overload.yml --tags stop"
+
+- name: Overload the server, and judge
+  delegate_to: localhost
+  ansible.builtin.command:
+    argv: ["{{ role_path }}/files/overload/overload", run]
+    stdin: "{{ loadtest_overload_settings | to_json }}"
+  register: loadtest_overload
+  changed_when: true
+  # 4: there was no session, and stderr says why. The others are verdicts.
+  failed_when: loadtest_overload.rc not in [0, 1, 2, 3]
+
+- name: The verdicts
+  ansible.builtin.debug:
+    msg: "{{ loadtest_overload.stdout_lines }}"
+
+- name: Every overload passed
+  ansible.builtin.assert:
+    that: loadtest_overload.rc == 0
+    # Ansible also works this out when everything passed, so for 0.
+    fail_msg: >-
+      {{ {1: 'The guardrails did not hold against every overload. The breaking points are above.',
+          2: 'Not every overload has a verdict. Why is above.',
+          3: 'Something is left on the server. To try again: ansible-playbook overload.yml --tags stop'}[loadtest_overload.rc] | default('') }}
+      Results: {{ loadtest_results_dir }}
+    quiet: true
+
+# From WSL, so that it can say when the server can't be reached.
+- name: Stop the overload
+  delegate_to: localhost
+  ansible.builtin.command:
+    argv:
+      - "{{ role_path }}/files/overload/overload"
+      - stop
+      - "{{ loadtest_overload_sessions }}"
+      - "{{ ansible_user }}@{{ ansible_host }}"
+      - "{{ loadtest_overload_stop_s }}"
+  register: loadtest_overload_stop
+  changed_when: true
+  tags: [never, stop]
+
+- name: What the stop did
+  ansible.builtin.debug:
+    msg: "{{ loadtest_overload_stop.stdout_lines }}"
+  tags: [never, stop]

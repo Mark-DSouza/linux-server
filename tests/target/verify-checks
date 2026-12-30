@@ -35,13 +35,29 @@ check_reboot_notice
 check_zram_swap
 check_lid_ignored
 check_sleep_disabled
+check_watchdog_fed
+check_watchdog_driver
+check_panic_restart
 check_wifi_power_save_off  skipped: a runner has no Wi-Fi card
 check_wifi_power_save_at_boot  skipped: a runner has no Wi-Fi card
 check_boot_not_waiting_on_ethernet  skipped: the netplan steps are skipped, a runner has no installer netplan file
 check_ethernet_optional_dhcp  skipped: the netplan steps are skipped, a runner has no installer netplan file
-check_disk_usage_warning
 check_btop
 check_battery_conservation  skipped: a runner has no battery
+
+# --- purge
+check_purged_packages_gone
+check_kept_packages_protected
+check_journal_on_disk
+check_boot_menu_without_crash_memory
+check_no_crash_memory  skipped: a runner never reserved any, so this would show nothing
+check_graphics_driver  skipped: a runner has no AMD graphics
+check_firmware_updates  skipped: a runner has no firmware that fwupd can update
+
+# --- host reserve
+check_host_memory_protected
+check_host_session_protected
+check_host_cpu_first
 
 # --- incus
 check_incus_pool_btrfs_loop
@@ -51,8 +67,13 @@ check_incus_api_from_lan
 check_ufw_incus_lan_only
 check_incus_remote_trusted
 check_incus_remote_address
+check_incus_container_total
+check_incus_refuses_too_large
+check_incus_process_limits
+check_incus_autorestart
 check_incus_launch
 check_incus_exec
+check_incus_default_limits
 check_incus_dhcp
 check_incus_listener
 check_incus_reach_from_wsl
@@ -63,6 +84,7 @@ check_incus_delete
 check_garage_container
 check_garage_data_on_volume
 check_garage_service
+check_garage_restarts
 check_garage_buckets
 check_garage_s3_round_trip
 check_garage_pgbackrest_key
@@ -80,6 +102,7 @@ check_db_roles_log_in
 check_db_wrong_password_refused
 check_db_hba_scram_from_allowed_networks
 check_db_settings_in_use
+check_db_restarts
 
 # --- pgbackrest
 check_pgbackrest_archiving_healthy
@@ -88,3 +111,10 @@ check_pgbackrest_retention
 check_pgbackrest_backup_in_garage
 check_pgbackrest_point_in_time_restore
 check_pgbackrest_scratch_cleaned_up
+
+# --- health
+check_health_recent
+check_health_at_login
+
+# --- loadtest
+check_loadtest_nothing_left

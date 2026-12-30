@@ -256,9 +256,11 @@ def test_a_run_that_was_cut_off_anywhere_is_finished_by_the_next(tmp_path, hangs
 
 # --- When the roles restart their container: their own tasks in a dry run, which lists what a real run would do
 
+LIMITS = {"limits.processes": "1000"}
 ROLES = {
-    "garage": ("container.yml", "10.77.0.10", "256MiB", {"type": "disk", "pool": "default", "source": "garage-data", "path": "/var/lib/garage"}),
-    "db": ("instance.yml", "10.77.0.20", "512MiB", {}),
+    "garage": ("container.yml", "10.77.0.10", LIMITS | {"limits.memory": "256MiB", "limits.cpu.allowance": "50%"},
+               {"type": "disk", "pool": "default", "source": "garage-data", "path": "/var/lib/garage"}),
+    "db": ("instance.yml", "10.77.0.20", LIMITS | {"limits.memory": "512MiB", "limits.cpu.allowance": "100%"}, {}),
 }
 
 
@@ -266,9 +268,9 @@ ROLES = {
 def would_run(tmp_path):
     """The tasks that a run would run for a container that has this status and config."""
     def would_run(instance, status="Running", address=None, **config):
-        tasks, right_address, memory, volume = ROLES[instance]
+        tasks, right_address, limits, volume = ROLES[instance]
         role = "database" if instance == "db" else instance
-        config = {"boot.autostart": "true", "security.nesting": "true", "limits.memory": memory} | config
+        config = {"boot.autostart": "true", "security.nesting": "true"} | limits | config
         devices = {"eth0": {"ipv4.address": address or right_address}, "data": volume, "pgdata": {}}
         (tmp_path / "bin").mkdir()
         (tmp_path / "instance.json").write_text(json.dumps({"status": status, "config": config, "devices": devices}))
@@ -301,10 +303,18 @@ def test_a_role_restarts_its_container_only_when_needed(would_run, instance):
 
 
 @pytest.mark.parametrize("instance", ROLES)
-def test_a_role_restarts_its_container_for_a_new_memory_limit(would_run, instance):
-    changes = would_run(instance, **{"limits.memory": "100MiB"})
+def test_a_role_sets_new_limits_without_a_restart(would_run, instance):
+    limits = {"limits.memory": "100MiB", "limits.processes": "100", "limits.cpu.allowance": "10%"}
+    changes = would_run(instance, **limits)
+    assert len(changes) == 3
+    assert all(any(limit in change for change in changes) for limit in limits)
+
+
+@pytest.mark.parametrize("instance", ROLES)
+def test_a_role_restarts_its_container_for_a_setting_that_incus_doesnt_apply_live(would_run, instance):
+    changes = would_run(instance, **{"security.nesting": "false"})
     assert len(changes) == 2
-    assert "limits.memory" in changes[0]
+    assert "security.nesting" in changes[0]
     assert changes[1] == f"Restart {instance} for its new settings"
 
 

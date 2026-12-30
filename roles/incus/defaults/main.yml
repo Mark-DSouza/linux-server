@@ -4,6 +4,24 @@
 # inventory/group_vars/all/vars.yml, because verify checks it too.
 incus_pool_name: default
 
+# The container total: what the memory caps of all containers together may add up
+# to. Incus refuses a container that doesn't fit in it.
+incus_container_total: >-
+  {{ ansible_facts.memtotal_mb - (host_reserve_memory | replace('iB', 'B') | human_to_bytes) // 1048576 }}MiB
+
+# The default profile's settings, for every container that doesn't have its own. A
+# percentage without a time is only a weight: a container can use an idle CPU
+# completely. limits.cpu.priority doesn't help here, because on cgroup v2 Incus makes
+# weights of 90 to 100 of it.
+# boot.autorestart: at the memory cap, the kernel sometimes kills a container's own
+# systemd, and then the whole container ends. Incus starts it again, up to 10 times in
+# a minute. One that was stopped with `incus stop` stays stopped.
+incus_default_config:
+  boot.autorestart: "true"
+  limits.memory: "{{ incus_default_memory }}"
+  limits.processes: "{{ incus_default_processes | string }}"
+  limits.cpu.allowance: "{{ incus_default_cpu_weight }}%"
+
 # API and web UI. Listens on every address; ufw limits who can reach it.
 incus_https_port: 8443
 
@@ -16,6 +34,10 @@ incus_client_trust_name: "wsl-{{ lookup('ansible.builtin.pipe', 'hostname') }}"
 # URL of the WSL client's remote: the inventory address (the Tailscale
 # MagicDNS name), so it works at home and away.
 incus_remote_url: "https://{{ ansible_host }}:{{ incus_https_port }}"
+
+# Settings of the service containers (garage_instance_config, db_instance_config)
+# that Incus applies while a container runs. A role restarts its container for any other.
+incus_live_settings: [limits.memory, limits.processes, limits.cpu.allowance]
 
 # Restarting a service container for new settings (tasks/restart-container.yml),
 # in seconds. Its service gets the first; Postgres writes everything to disk when

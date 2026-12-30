@@ -385,6 +385,66 @@
         check_sleep_disabled.stdout_lines[:5] | reject('eq', 'masked') | list | length > 0 or
         check_sleep_disabled.stdout_lines[5:] | reject('search', '=s "(na|no)"$') | list | length > 0
 
+    # systemd's own time of the last ping shows that it is systemd that feeds it. After
+    # a boot a timer starts the watchdog, so that there is always time to log in first.
+    - name: "host: systemd feeds a watchdog, also after a boot"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for _ in {1..40}; do
+          service=$(systemctl show -P ActiveState homeserver-watchdog.service)
+          timer=$(systemctl show -P SubState homeserver-watchdog.timer)
+          case $service/$timer in activating/* | inactive/waiting) ;; *) break ;; esac
+          sleep 10
+        done
+        boot=$(systemctl is-enabled homeserver-watchdog.timer) || true
+        state=$(cat /sys/class/watchdog/watchdog0/state)
+        timeout=$(cat /sys/class/watchdog/watchdog0/timeout)
+        fed=$(systemctl show -P WatchdogLastPingTimestampMonotonic)
+        now=$(cat /proc/uptime)
+        # This number, the largest there is, means never.
+        [ "$fed" != 18446744073709551615 ] || { echo "systemd has never fed a watchdog" >&2; exit 1; }
+        ago=$((${now%%.*} - fed / 1000000))
+        echo "$state, $timeout seconds, fed $ago seconds ago, timer $boot"
+        [ "$state" = active ] && [ "$timeout" = {{ watchdog_timeout }} ] && [ "$ago" -lt "$timeout" ] && [ "$boot" = enabled ]
+      args:
+        executable: /bin/bash
+      register: check_watchdog_fed
+      changed_when: false
+
+    # Fails too if the chosen driver found no hardware and softdog took its place.
+    - name: "host: the watchdog's driver is {{ watchdog_driver }} (if not: journalctl -u homeserver-watchdog)"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        identity=$(cat /sys/class/watchdog/watchdog0/identity)
+        if [ "$identity" = "Software Watchdog" ]; then
+          echo softdog
+        else
+          basename "$(readlink -f /sys/class/watchdog/watchdog0/device/driver/module)"
+        fi
+      args:
+        executable: /bin/bash
+      register: check_watchdog_driver
+      changed_when: false
+      failed_when: check_watchdog_driver.rc != 0 or check_watchdog_driver.stdout != watchdog_driver
+
+    # Now, and in the files that a boot reads, of which the last one wins.
+    - name: "host: the server restarts after a kernel panic"
+      tags: [watchdog]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        sysctl -n kernel.panic
+        systemd-analyze cat-config sysctl.d | sed -nE 's/^kernel\.panic *= *//p' | tail -n1
+      args:
+        executable: /bin/bash
+      register: check_panic_restart
+      changed_when: false
+      failed_when: >-
+        check_panic_restart.rc != 0 or
+        check_panic_restart.stdout_lines | length != 2 or
+        check_panic_restart.stdout_lines | map('int') | min <= 0
+
     - name: "host: Wi-Fi power saving is off"
       tags: [laptop_hardware]
       ansible.builtin.command: iw dev {{ wifi_interface }} get power_save
@@ -433,17 +493,6 @@
         (check_ethernet_optional_dhcp.stdout | from_yaml).dhcp4 is not true or
         (check_ethernet_optional_dhcp.stdout | from_yaml).optional is not true
 
-    - name: "host: the login message warns when a disk is nearly full"  # noqa: risky-shell-pipe
-      # Thresholds forced to 0% and 101%: it must warn, then stay quiet.
-      ansible.builtin.shell: >-
-        echo "low=$(DISK_WARN_PERCENT=0 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')";
-        echo "high=$(DISK_WARN_PERCENT=101 /etc/update-motd.d/60-homeserver-disk-usage | grep -c 'Disk usage warning')"
-      register: check_disk_usage_warning
-      changed_when: false
-      failed_when: >-
-        check_disk_usage_warning.stdout_lines | first == 'low=0' or
-        check_disk_usage_warning.stdout_lines | last != 'high=0'
-
     - name: "host: btop is installed"
       ansible.builtin.command: btop --version
       register: check_btop
@@ -465,6 +514,157 @@
         want: "{{ battery_conservation_mode | bool | ternary('1', '0') }}"
       failed_when: >-
         check_battery_conservation.stdout_lines != ['now=' ~ want, 'boot=' ~ want]
+
+- name: "Verify: purge"
+  hosts: homeserver
+  gather_facts: false
+  tags: [base, purge]
+  ignore_errors: true
+  tasks:
+    - name: "purge: the packages that the server doesn't use are gone"
+      # Prints the ones that are there, also if only their configuration is.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        states=$(dpkg-query --show --showformat='${db:Status-Status} ${Package}\n' -- \
+          {{ purge_packages | reject('in', purge_exceptions) | join(' ') }}) || [ $? -eq 1 ]
+        awk 'NF && $1 != "not-installed" {print $2}' <<<"$states"
+      args:
+        executable: /bin/bash
+      register: check_purged_packages_gone
+      changed_when: false
+      failed_when: check_purged_packages_gone.rc != 0 or check_purged_packages_gone.stdout | length > 0
+
+    - name: "purge: an automatic clean-up would keep the packages that the server needs"
+      # Prints the ones that it would remove now, or could once nothing else needs them.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        keep=$(printf '%s\n' {{ keep_packages | join(' ') }})
+        manual=$(apt-mark showmanual {{ keep_packages | join(' ') }})
+        removed=$(apt-get --simulate autoremove | awk '$1 == "Remv" || $1 == "Purg" {print $2}')
+        while read -r package; do
+          grep -qxF "$package" <<<"$manual" || echo "$package is not marked as manually installed"
+          ! grep -qxF "$package" <<<"$removed" || echo "$package would be removed"
+        done <<<"$keep"
+      args:
+        executable: /bin/bash
+      register: check_kept_packages_protected
+      changed_when: false
+      failed_when: check_kept_packages_protected.rc != 0 or check_kept_packages_protected.stdout | length > 0
+
+    - name: "purge: the journal is written to disk"
+      # Without rsyslog it's the only log.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        line="verify $(date +%s.%N)"
+        logger --tag homeserver-verify "$line"
+        journalctl --sync
+        journalctl --directory="/var/log/journal/$(cat /etc/machine-id)" --identifier=homeserver-verify \
+          --since=-5min --output=cat | grep -xF "$line"
+      args:
+        executable: /bin/bash
+      register: check_journal_on_disk
+      changed_when: false
+
+    - name: "purge: the boot menu reserves no memory for crash dumps"
+      ansible.builtin.command: grep crashkernel= /boot/grub/grub.cfg
+      register: check_boot_menu_without_crash_memory
+      changed_when: false
+      failed_when: check_boot_menu_without_crash_memory.rc != 1
+
+    # This one and the next fail until the server has restarted after the purge.
+    - name: "purge: no memory is reserved for crash dumps"
+      tags: [laptop_hardware]
+      ansible.builtin.command: cat /sys/kernel/kexec_crash_size
+      register: check_no_crash_memory
+      changed_when: false
+      failed_when: check_no_crash_memory.rc != 0 or check_no_crash_memory.stdout != '0'
+
+    - name: "purge: only the graphics driver that the screen uses is loaded"
+      tags: [laptop_hardware]
+      ansible.builtin.command: lsmod
+      register: check_graphics_driver
+      changed_when: false
+      vars:
+        modules: "{{ check_graphics_driver.stdout_lines | map('split') | map('first') | list }}"
+      failed_when: >-
+        check_graphics_driver.rc != 0 or
+        'radeon' not in modules or 'amdgpu' in modules
+
+    - name: "purge: fwupd finds the EFI partition, which firmware updates need"
+      tags: [laptop_hardware]
+      ansible.builtin.command: fwupdmgr get-plugins --json --no-metadata-check --no-remote-check
+      register: check_firmware_updates
+      changed_when: false
+      vars:
+        plugins: "{{ (check_firmware_updates.stdout | from_json).Plugins }}"
+      failed_when: >-
+        check_firmware_updates.rc != 0 or
+        plugins | selectattr('Name', 'equalto', 'uefi_capsule') | list | length == 0 or
+        'esp-not-found' in plugins | map(attribute='Flags', default=[]) | flatten
+
+- name: "Verify: host reserve"
+  hosts: homeserver
+  gather_facts: false
+  tags: [host_reserve]
+  ignore_errors: true
+  tasks:
+    # What the kernel has, not what the unit files say. A service that isn't running
+    # has no group, and nothing to protect.
+    - name: "host reserve: memory is protected for logins, the network and Incus, and for the groups they are in"
+      vars:
+        units: "{{ host_protected_groups + host_protected_services }}"
+        wanted: |
+          {% for item in units %}
+          {{ item.unit }} {{ item.memory * 1048576 }}
+          {% endfor %}
+      ansible.builtin.shell: |
+        for unit in {{ units | map(attribute='unit') | join(' ') }}; do
+          group=$(systemctl show --property=ControlGroup --value "$unit")
+          [ -z "$group" ] || echo "$unit $(cat "/sys/fs/cgroup$group/memory.min")"
+        done
+      register: check_host_memory_protected
+      changed_when: false
+      failed_when: >-
+        check_host_memory_protected.stdout_lines | difference(wanted.splitlines()) | length > 0 or
+        wanted.splitlines() | select('match', '(init.scope|system.slice|user.slice|ssh.service) ')
+          | difference(check_host_memory_protected.stdout_lines) | length > 0
+
+    # This session is Ansible's own login. Every group it is in needs the protection.
+    - name: "host reserve: memory is protected for a login session"
+      vars:
+        found: "{{ check_host_session_protected.stdout_lines }}"
+        wanted: "{{ host_protected_groups | selectattr('unit', 'equalto', 'user.slice') | map(attribute='memory') | first * 1048576 }}"
+      ansible.builtin.shell: |
+        group=$(sed -n 's/^0:://p' /proc/self/cgroup)
+        echo "$group"
+        while [ -n "$group" ]; do
+          cat "/sys/fs/cgroup$group/memory.min"
+          group=${group%/*}
+        done
+      register: check_host_session_protected
+      changed_when: false
+      failed_when: >-
+        found | first is not match('/user.slice/.+') or
+        found | length != found | first | split('/') | length or
+        found[1:] | unique != [wanted | string]
+
+    # The CPU time of each group, when all are busy. One whose weight someone raised is
+    # fine, as long as the order holds.
+    - name: "host reserve: the CPU goes to the host first, then db, then garage, then other containers"
+      vars:
+        weights: >-
+          {{ dict(check_host_cpu_first.stdout_lines
+                  | map('regex_replace', '^/sys/fs/cgroup/(.*)/cpu.weight:', '\1 ') | map('split')) }}
+        services: ["lxc.payload.{{ db_instance }}", "lxc.payload.{{ garage_instance }}"]
+        others: "{{ weights | dict2items | selectattr('key', 'match', 'lxc.payload.') | rejectattr('key', 'in', services) }}"
+      ansible.builtin.shell: grep . /sys/fs/cgroup/*/cpu.weight
+      register: check_host_cpu_first
+      changed_when: false
+      failed_when: >-
+        host_protected_groups | map(attribute='unit') | map('extract', weights) | unique != [cpu_weight_host | string] or
+        weights[services[0]] | default(db_cpu_weight) | int != db_cpu_weight or
+        weights[services[1]] | default(garage_cpu_weight) | int != garage_cpu_weight or
+        others | map(attribute='value') | map('int') | select('ge', garage_cpu_weight) | length > 0
 
 - name: "Verify: incus"
   hosts: homeserver
@@ -563,6 +763,54 @@
         (check_incus_remote_address.stdout | from_json)[incus_remote].Addr | default('')
           != 'https://' ~ ansible_host ~ ':8443'
 
+    # The kernel's own share of the RAM differs a little between versions, so after
+    # a restart the total can be a few MiB off until the role is applied again.
+    - name: "incus: the container total is the RAM minus the host reserve of {{ host_reserve_memory }}"
+      vars:
+        found: "{{ check_incus_container_total.stdout_lines }}"
+        reserve: "{{ host_reserve_memory | replace('iB', 'B') | human_to_bytes }}"
+        total: "{{ found[1] | default('0', true) | replace('iB', 'B') | human_to_bytes }}"
+      ansible.builtin.shell: >-
+        awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo;
+        incus project get default limits.memory
+      register: check_incus_container_total
+      changed_when: false
+      failed_when: >-
+        check_incus_container_total.rc != 0 or
+        (found[0] | int - (reserve | int + total | int) / 1048576) | abs > 16
+
+    # If it isn't refused, it's created, but not started, and deleted again.
+    - name: "incus: a container that doesn't fit in the container total is refused"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        if {{ incus }} init {{ verify_image }} {{ incus_remote }}:verify-too-large --config limits.memory=1TiB 2>&1;
+        then {{ incus }} delete --force {{ incus_remote }}:verify-too-large; fi
+      register: check_incus_refuses_too_large
+      changed_when: false
+      failed_when: "'Reached maximum aggregate value' not in check_incus_refuses_too_large.stdout"
+      timeout: 900
+
+    # Also of one that someone launched without the default profile.
+    - name: "incus: every running container has a process limit"
+      ansible.builtin.shell: >-
+        for group in /sys/fs/cgroup/lxc.payload.*; do
+        [ ! -d "$group" ] || echo "${group##*payload.} $(cat "$group/pids.max")"; done
+      register: check_incus_process_limits
+      changed_when: false
+      failed_when: >-
+        check_incus_process_limits.stdout_lines | reject('match', '^\S+ [0-9]+$') | list | length > 0
+
+    # Also of db and garage, which get it from the default profile.
+    - name: "incus: a container that ends unexpectedly is started again"
+      ansible.builtin.command: incus query "/1.0/instances?recursion=1"
+      register: check_incus_autorestart
+      changed_when: false
+      failed_when: >-
+        check_incus_autorestart.rc != 0 or
+        check_incus_autorestart.stdout | from_json | rejectattr('ephemeral')
+        | map(attribute='expanded_config') | map('dict2items')
+        | reject('contains', {'key': 'boot.autorestart', 'value': 'true'}) | list | length > 0
+
     - name: "incus: launch, use and delete a container from WSL"
       delegate_to: localhost
       block:
@@ -584,6 +832,20 @@
           register: check_incus_exec
           changed_when: false
           failed_when: check_incus_exec.rc != 0 or 'ID=ubuntu' not in check_incus_exec.stdout_lines
+
+        # In this order: memory in bytes, processes, CPU weight.
+        - name: "incus: the container got the default limits ({{ incus_default_memory }}, {{ incus_default_processes }} processes)"
+          ansible.builtin.command: >-
+            {{ incus }} exec {{ incus_remote }}:{{ verify_instance }} --
+            sh -c 'cd /sys/fs/cgroup && cat memory.max pids.max cpu.weight'
+          when: check_incus_launch is succeeded
+          register: check_incus_default_limits
+          changed_when: false
+          failed_when: >-
+            check_incus_default_limits.rc != 0 or
+            check_incus_default_limits.stdout_lines != [
+              incus_default_memory | replace('iB', 'B') | human_to_bytes | string,
+              incus_default_processes | string, incus_default_cpu_weight | string]
 
         - name: "incus: the container gets an address on the bridge subnet (DHCP)"
           ansible.builtin.command: >-
@@ -663,13 +925,14 @@
       changed_when: false
       failed_when: false
 
-    - name: "garage: container runs with a memory limit, autostart and the fixed address {{ garage_ipv4 }}"
+    - name: "garage: container runs with its limits, autostart and the fixed address {{ garage_ipv4 }}"
       ansible.builtin.assert:
         that:
           - garage_instance_info.rc == 0
           - instance.type == 'container'
           - instance.status == 'Running'
-          - instance.config['limits.memory'] | default('') | length > 0
+          - instance.config['limits.memory'] | default('') == garage_memory
+          - instance.config['limits.processes'] | default('') == garage_processes | string
           - instance.config['boot.autostart'] | default('') == 'true'
           - instance.expanded_devices.eth0['ipv4.address'] | default('') == garage_ipv4
           - >-
@@ -680,7 +943,7 @@
           {{ garage_instance }}: rc={{ garage_instance_info.rc }},
           status={{ instance.status | default('missing') }},
           config={{ instance.config | default({}) | dict2items
-                    | selectattr('key', 'in', ['limits.memory', 'boot.autostart']) | items2dict }}
+                    | selectattr('key', 'in', ['limits.memory', 'limits.processes', 'boot.autostart']) | items2dict }}
         quiet: true
       register: check_garage_container
 
@@ -713,6 +976,24 @@
       register: check_garage_service
       changed_when: false
       failed_when: check_garage_service.stdout_lines != ['enabled', 'active']
+
+    # What systemd uses, not what is in the files.
+    - name: "garage: the service is restarted when it dies, {{ service_restart_attempts }} times at most"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus }} exec {{ incus_remote }}:{{ garage_instance }} -- systemctl show garage.service
+        --property=Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst,OOMPolicy
+      vars:
+        wanted:
+          - Restart=on-failure
+          - RestartUSec={{ service_restart_delay }}
+          - RestartPreventExitStatus=0
+          - StartLimitIntervalUSec={{ service_restart_period }}
+          - StartLimitBurst={{ service_restart_attempts }}
+          - OOMPolicy=continue
+      register: check_garage_restarts
+      changed_when: false
+      failed_when: check_garage_restarts.stdout_lines | select | unique | sort != wanted | sort
 
     - name: "garage: the {{ garage_aws_profile }} AWS profile sees the declared buckets"
       delegate_to: localhost
@@ -837,7 +1118,7 @@
       changed_when: false
       failed_when: false
 
-    - name: "database: {{ db_instance }} is a running system container that starts on boot, with a memory limit"
+    - name: "database: {{ db_instance }} is a running system container that starts on boot, with its limits"
       ansible.builtin.assert:
         that:
           - db_instance_query.rc == 0
@@ -845,11 +1126,13 @@
           - db_info.status == 'Running'
           - db_info.expanded_config['boot.autostart'] | default('') == 'true'
           - db_info.expanded_config['limits.memory'] | default('') == db_memory_limit
+          - db_info.expanded_config['limits.processes'] | default('') == db_processes | string
         fail_msg: >-
           {{ db_instance }}: rc={{ db_instance_query.rc }} type={{ db_info.type | default('none') }}
           status={{ db_info.status | default('none') }}
           autostart={{ db_info.expanded_config['boot.autostart'] | default('unset') }}
           memory={{ db_info.expanded_config['limits.memory'] | default('unset') }}
+          processes={{ db_info.expanded_config['limits.processes'] | default('unset') }}
         quiet: true
       register: check_db_container
 
@@ -994,6 +1277,24 @@
       changed_when: false
       failed_when: check_db_settings_in_use.rc != 0 or check_db_settings_in_use.stdout != ''
       tags: [postgres_config]
+
+    # What systemd uses, not what is in the files.
+    - name: "database: Postgres is restarted when it dies, {{ service_restart_attempts }} times at most"
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        {{ incus_client_bin }} exec {{ db }} -- systemctl show postgresql@*.service
+        --property=Restart,RestartUSec,RestartPreventExitStatus,StartLimitIntervalUSec,StartLimitBurst,OOMPolicy
+      vars:
+        wanted:
+          - Restart=on-failure
+          - RestartUSec={{ service_restart_delay }}
+          - RestartPreventExitStatus=0
+          - StartLimitIntervalUSec={{ service_restart_period }}
+          - StartLimitBurst={{ service_restart_attempts }}
+          - OOMPolicy=continue
+      register: check_db_restarts
+      changed_when: false
+      failed_when: check_db_restarts.stdout_lines | select | unique | sort != wanted | sort
 
 - name: "Verify: pgbackrest"
   hosts: homeserver
@@ -1215,6 +1516,80 @@
       register: check_pgbackrest_scratch_cleaned_up
       changed_when: false
       failed_when: check_pgbackrest_scratch_cleaned_up.stdout_lines != ['no-dir', 'no-socket', 'no-process']
+
+- name: "Verify: health"
+  hosts: homeserver
+  gather_facts: false
+  tags: [health]
+  ignore_errors: true
+  tasks:
+    # The first check comes 3 minutes after a boot.
+    - name: "health: the server is checked in the background, and the last result is recent"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for _ in {1..30}; do
+          up=$(cat /proc/uptime)
+          [ "${up%%.*}" -lt 600 ] && [ ! -e /run/homeserver-health/result.json ] || break
+          sleep 10
+        done
+        systemctl is-enabled homeserver-health.timer
+        systemctl show -P SubState homeserver-health.timer
+        homeserver-health --json
+      args:
+        executable: /bin/bash
+      register: check_health_recent
+      changed_when: false
+      # A timer that is `elapsed` has no next check.
+      failed_when: >-
+        check_health_recent.rc != 0 or
+        check_health_recent.stdout_lines[0] != 'enabled' or
+        check_health_recent.stdout_lines[1] not in ['waiting', 'running'] or
+        (check_health_recent.stdout_lines[2] | from_json).stale
+
+    # A login with a terminal and without a command, because only that shows the message.
+    # Whether the server is healthy doesn't matter here.
+    - name: "health: a login shows the health line"
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        echo exit | ssh -tt -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=accept-new
+        root@{{ ansible_host }} | grep -a 'Health: '
+      args:
+        executable: /bin/bash
+      register: check_health_at_login
+      changed_when: false
+      failed_when: >-
+        check_health_at_login.stdout is not search('Health: .* [(]checked ')
+
+- name: "Verify: loadtest"
+  hosts: homeserver
+  gather_facts: false
+  ignore_errors: true
+  tags: [loadtest]
+  tasks:
+    # They clean up by themselves, unless the server restarted meanwhile, for example.
+    - name: "loadtest: none is running or left something behind (if one did: ansible-playbook loadtest.yml --tags stop)"
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - |
+            systemctl is-active homeserver-loadtest
+            set -e
+            incus list --format=csv --columns=n '^loadtest-'
+            find /var/lib/homeserver-loadtest -name 'disk-*' 2>/dev/null || true
+            # Buckets and keys by their names in Garage. `|| true`: grep fails if there are none.
+            buckets=$(incus exec {{ garage_instance }} -- garage json-api ListBuckets)
+            keys=$(incus exec {{ garage_instance }} -- garage json-api ListKeys)
+            printf '%s\n' "$buckets" "$keys" | grep -o '"loadtest-[^"]*"' || true
+            incus exec {{ db_instance }} -- runuser -u postgres -- psql -XAtc "$1"
+          - sh
+          - >-
+            select 'database ' || datname from pg_database where datname like 'loadtest\_%'
+            union all select 'login ' || rolname from pg_roles where rolname like 'loadtest\_%'
+      register: check_loadtest_nothing_left
+      changed_when: false
+      failed_when: check_loadtest_nothing_left.rc != 0 or check_loadtest_nothing_left.stdout_lines != ['inactive']
 
 # Keep this play last. Tagged always, so it also runs (and fails on any failed
 # check) with --tags.

@@ -2,9 +2,54 @@
 # The base role on a throwaway server: it applies, a second run changes nothing,
 # verify accepts it, and logins work as the README says. verify notices when sshd
 # hasn't loaded its config. A run that fails still applies the settings it changed,
-# but never a broken sshd config.
+# but never a broken sshd config. The purge stops before it removes a package that
+# it shouldn't. systemd feeds a real watchdog (the kernel's), which replaces a driver
+# without hardware, and verify notices if it's off. It never fires here: that would
+# restart the runner.
 set -euo pipefail
 . "$(dirname "$0")/../target/lib.sh"
+
+# --- The purge, from a server that has what the laptop had
+
+# Packages that the runner may not have. add-apt-repository's needs packagekit.
+sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install \
+  kdump-tools packagekit rsyslog software-properties-common upower >/dev/null
+sudo update-grub
+sudo grep -q crashkernel= /boot/grub/grub.cfg || fail "No memory is reserved for crash dumps, so this test proves nothing"
+# A journal in memory only. The runner keeps it on disk. The role's own drop-in
+# comes after this one, so it wins.
+on_disk() { sudo test -e "/var/log/journal/$(cat /etc/machine-id)/system.journal"; }
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\n' | sudo tee /etc/systemd/journald.conf.d/10-test.conf >/dev/null
+sudo systemctl restart systemd-journald
+# Only now: before, it would write a new one.
+sudo rm -rf /var/log/journal
+if on_disk; then fail "The journal is on disk already, so this test proves nothing"; fi
+installed() {
+  local package
+  for package in "$@"; do
+    [ "$(dpkg-query --show --showformat='${db:Status-Status}' "$package")" = installed ] || fail "$package was removed"
+  done
+}
+
+if playbook unexpected site.yml --tags purge -e '{"purge_packages": ["packagekit", "rsyslog"]}'; then
+  fail "The run succeeded although the purge would remove a package that is on no list"
+fi
+expect "the simulation stopped the run" failed \
+  "$(outcome unexpected "Simulate the purge, and stop if it would remove anything unexpected")"
+grep -q software-properties-common "$TARGET_STATE/unexpected.log" || fail "The run doesn't name the unexpected package"
+installed packagekit rsyslog software-properties-common
+echo "ok: the run named the unexpected package, and nothing was removed"
+expect "the journal moves to disk while rsyslog is still there" changed "$(outcome unexpected "Move the journal to disk")"
+on_disk || fail "The journal isn't on disk"
+
+# Also of the watchdog, whose units this server doesn't have yet.
+playbook purge-dry-run site.yml --tags purge,watchdog --check --diff || fail "The dry run failed"
+for package in kdump-tools packagekit rsyslog software-properties-common upower; do
+  grep -qE "To purge: (.* )?$package(,|\"|$)" "$TARGET_STATE/purge-dry-run.log" || fail "The dry run doesn't list $package"
+  installed "$package"
+done
+echo "ok: a dry run lists the packages, and removes none"
 
 tests/target/apply --twice base
 tests/target/verify base
@@ -103,11 +148,11 @@ older_settings() {
 }
 
 older_settings
-# A task after the SSH and lid settings fails: a template with an unknown setting.
-if playbook failing-task site.yml --tags base -e 'base_disk_warn_percent={{ no_such_setting }}'; then
+# A task after the SSH and lid settings fails: one with an unknown setting.
+if playbook failing-task site.yml --tags base -e 'base_panic_delay={{ no_such_setting }}'; then
   fail "the run succeeded although a task failed"
 fi
-expect "the task failed" failed "$(outcome failing-task "Warn at login when a disk is nearly full")"
+expect "the task failed" failed "$(outcome failing-task "Restart after a kernel panic")"
 expect "logind uses the new setting" 's "ignore"' "$(lid)"
 if output=$(by_password root 2>&1) || [[ $output != *"Permission denied"* ]]; then
   fail "sshd isn't on the new setting: root gets '$output'"
@@ -133,3 +178,37 @@ expect "the other handlers ran: logind uses the new setting" 's "ignore"' "$(lid
 sudo rm "$dropin"
 sudo systemctl reload ssh
 verify_ssh "without the broken file, a reload is enough" repaired pass
+
+# --- The watchdog. Last, because verify waits for its timer, which starts it 5 minutes after a boot.
+
+watchdog() { cat /sys/class/watchdog/watchdog0/{state,identity,timeout} 2>/dev/null | paste -sd ' '; }
+verify_watchdog() { # verify_watchdog <what this shows> <name of the run> pass|<the checks that must fail> [<arguments>]
+  local got=pass
+  playbook "$2" verify.yml --tags watchdog "${@:4}" \
+    || got=$(awk -F'\t' '$1 == "failed" && $3 ~ /^check_/ {print $3}' "$TARGET_STATE/$2.tsv" | sort | paste -sd ,)
+  expect "$1" "$3" "$got"
+}
+running="active Software Watchdog 180"
+expect "systemd runs the watchdog" "$running" "$(watchdog)"
+
+# As when systemd itself is updated.
+sudo systemctl daemon-reexec
+for _ in {1..10}; do
+  [ "$(watchdog)" != "$running" ] || break
+  sleep 1
+done
+expect "a new systemd keeps feeding it" "$running" "$(watchdog)"
+
+# As the README says.
+sudo systemctl disable --now homeserver-watchdog.timer
+sudo systemctl stop homeserver-watchdog.service
+expect "it can be turned off" "" "$(watchdog)"
+verify_watchdog "verify notices that it's off" watchdog-off check_watchdog_driver,check_watchdog_fed
+# No setting changed, so this only turns the timer on, which starts the watchdog.
+playbook watchdog-on site.yml --tags watchdog || fail "the role doesn't turn the watchdog on again"
+verify_watchdog "the role turns it on again" watchdog-on-again pass
+
+# The laptop's driver. A runner doesn't have its chip.
+playbook no-hardware site.yml --tags watchdog -e watchdog_driver=sp5100_tco || fail "a driver without hardware fails the run"
+expect "the kernel's watchdog takes the place of a driver without hardware" "$running" "$(watchdog)"
+verify_watchdog "verify notices that it isn't the chosen driver" not-chosen check_watchdog_driver -e watchdog_driver=sp5100_tco

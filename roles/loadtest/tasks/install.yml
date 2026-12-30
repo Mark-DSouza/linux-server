@@ -1,0 +1,7 @@
+- name: Copy the load test program
+  ansible.builtin.copy:
+    src: homeserver-loadtest/
+    dest: "{{ loadtest_program | dirname }}/"
+    owner: root
+    group: root
+    mode: "0755"

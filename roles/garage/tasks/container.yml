@@ -36,12 +36,14 @@
   check_mode: false
 
 # user.needs_restart is ours: it's set together with each setting that needs a
-# restart, and stays until the restart below is done, also if this run is cut off.
-- name: Set the memory limit, autostart and nesting
+# restart (all but incus_live_settings), and stays until the restart below is
+# done, also if this run is cut off.
+- name: Set the limits, autostart and nesting
   vars:
     current: "{{ (garage_instance_now.stdout | from_json).config }}"
   ansible.builtin.command: >-
-    incus config set {{ garage_instance }} {{ item.key }}={{ item.value }} user.needs_restart=true
+    incus config set {{ garage_instance }} {{ item.key }}={{ item.value }}
+    {{ '' if item.key in incus_live_settings else 'user.needs_restart=true' }}
   loop: "{{ garage_instance_config | dict2items }}"
   loop_control:
     label: "{{ item.key }}={{ item.value }}"
@@ -73,9 +75,11 @@
 # A command that ran has `cmd` in its result, and so has one that a dry run left
 # out. One that wasn't needed hasn't. (`is changed` would miss it in a dry run.)
 - name: Decide whether {{ garage_instance }} has to restart
+  vars:
+    not_live: "{{ garage_config_changed.results | rejectattr('item.key', 'in', incus_live_settings) | list }}"
   ansible.builtin.set_fact:
     garage_needs_restart: >-
-      {{ ([garage_eth0_changed] + garage_config_changed.results) | selectattr('cmd', 'defined') | list | length > 0
+      {{ ([garage_eth0_changed] + not_live) | selectattr('cmd', 'defined') | list | length > 0
          or (garage_instance_now.stdout | from_json).config['user.needs_restart'] is defined }}
 
 - name: Restart for new settings

@@ -17,6 +17,10 @@ storage_pools:
       size: {{ incus_pool_size }}
 profiles:
   - name: default
+    config:
+{% for key, value in incus_default_config.items() %}
+      {{ key }}: "{{ value }}"
+{% endfor %}
     devices:
       root:
         type: disk

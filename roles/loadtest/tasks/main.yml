@@ -1,0 +1,47 @@
+# Used by loadtest.yml only. The test runs on the server in a systemd unit of its
+# own, homeserver-loadtest, which also cleans up however the test ends. So nothing
+# here has to: this may be cut off at any moment.
+
+- name: Refuse a dry run
+  ansible.builtin.fail:
+    msg: A load test has no dry run
+  when: ansible_check_mode
+  tags: [always]
+
+- name: Install the load test program
+  ansible.builtin.import_tasks: install.yml
+
+- name: Start the load test
+  ansible.builtin.command:
+    argv: ["{{ loadtest_program }}", start]
+    stdin: "{{ loadtest_settings | to_json }}"
+  register: loadtest_start
+  changed_when: true
+
+# Its SSH logins also show the server that WSL is still there. The test `wsl` lets it put
+# load on db and garage, with the commands that those roles install.
+- name: Wait for the load test, with a new SSH login every few seconds
+  delegate_to: localhost
+  ansible.builtin.command:
+    argv: ["{{ role_path }}/files/watch-run", "{{ ansible_user }}@{{ ansible_host }}"]
+  environment:
+    PSQL: "{{ db_client_bin }}"
+    AWS: "{{ garage_aws_cli }}"
+  changed_when: false
+
+- name: Results
+  ansible.builtin.import_tasks: results.yml
+  tags: [results]
+
+# Without Ansible's own Python, and with one login, for a server that is busy.
+- name: Stop the load test
+  ansible.builtin.raw: >-
+    if [ -e {{ loadtest_program }} ]; then {{ loadtest_program }} stop; else echo 'There was never a load test on this server.'; fi
+  register: loadtest_stop
+  changed_when: "'was stopped' in loadtest_stop.stdout or 'Removed' in loadtest_stop.stdout"
+  tags: [never, stop]
+
+- name: What the stop did
+  ansible.builtin.debug:
+    msg: "{{ loadtest_stop.stdout_lines }}"
+  tags: [never, stop]

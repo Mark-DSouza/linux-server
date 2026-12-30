@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run as root by tests/target/diagnose, once the health role has been applied.
+[ -e /usr/local/sbin/homeserver-health ] || exit 0
+set -x
+systemctl status --no-pager --lines=30 homeserver-health.timer homeserver-health.service
+homeserver-health
+homeserver-health --json
+cat /etc/homeserver-health.json /var/lib/homeserver-health/state.json
+df -P
+journalctl --no-pager --lines=20 _TRANSPORT=kernel --grep='oom-kill:|Killed process'

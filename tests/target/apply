@@ -3,7 +3,8 @@
 #   tests/target/apply [--twice] [--skip <tags>] <tags>
 # <tags> is a list like base,incus, or all. With --twice, a second run follows,
 # and must report no changes. --skip leaves out the part of a layer that has
-# these tags, such as pgbackrest in database.
+# these tags, such as pgbackrest in database. The purge in base takes a while, so
+# only the tests of base itself and of everything run it.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

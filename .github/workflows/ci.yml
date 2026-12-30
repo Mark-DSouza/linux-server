@@ -35,7 +35,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,7 +111,7 @@ jobs:
 
   backup:
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,6 +119,28 @@ jobs:
       - uses: ./.github/actions/test-target
         with:
           test: tests/integration/backup
+
+  loadtest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-target
+        with:
+          test: tests/integration/loadtest
+
+  overload:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-target
+        with:
+          test: tests/integration/overload
 
   e2e:
     runs-on: ubuntu-26.04
@@ -164,6 +186,8 @@ jobs:
       - garage
       - database
       - backup
+      - loadtest
+      - overload
       - e2e
       - upgrade
     runs-on: ubuntu-26.04

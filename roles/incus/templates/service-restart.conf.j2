@@ -1,0 +1,20 @@
+# {{ ansible_managed | default('Managed by Ansible') }} (roles/incus)
+# Restart this service when its main process dies. After {{ service_restart_attempts }} starts within {{ service_restart_period }}
+# it stays down as failed. Every start counts, also one by hand, until
+# `systemctl reset-failed`.
+[Unit]
+StartLimitIntervalSec={{ service_restart_period }}
+StartLimitBurst={{ service_restart_attempts }}
+
+[Service]
+Restart=on-failure
+RestartSec={{ service_restart_delay }}
+# A main process that ended without an error was stopped on purpose, also when that
+# wasn't done with systemctl. Without this, pg_ctlcluster's stop would be undone:
+# systemd then runs ExecStop, which fails because Postgres is already gone.
+RestartPreventExitStatus=0
+# When the kernel kills one process for lack of memory, leave the others running.
+# Postgres closes all connections then and recovers by itself. By default systemd
+# would stop and restart the whole service, which counts as a start. A main process
+# that is killed is restarted all the same.
+OOMPolicy=continue

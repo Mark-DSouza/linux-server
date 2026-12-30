@@ -23,8 +23,10 @@ tests/                          checks for WSL, and tests that only run in CI (s
 .github/workflows/ci.yml        runs them all on every push
 callback_plugins/               adds a summary to a dry run
 docs/adr/                       why some things are the way they are
-site.yml                        applies the roles in order (base → tailscale → incus → garage → database → pgbackrest)
+site.yml                        applies the roles in order (base → host_reserve → tailscale → incus → garage → database → pgbackrest → health)
 verify.yml                      acceptance checks, run from WSL against the live server
+loadtest.yml                    load tests, only when you ask for them (see Load tests)
+overload.yml                    overload tests, only in an agreed session (see Overload tests)
 roles/<name>/                   one role per layer
 ```
 
@@ -127,8 +129,8 @@ tests/check static/shell       # one check
 
 Run them after committing and before pushing (the secret scan reads commits). They take about a minute and a half. The first run also installs the pinned tools in `~/.cache/homeserver-tests` (about 600 MB, another minute).
 
-- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of both playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
-- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, adopting an existing Postgres cluster, restarting a container without harming its data, which Postgres settings aren't in use yet, some of the checks in `verify.yml` (with made-up server states), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
+- **`static`** lints the Ansible code, YAML, shell, Python and GitHub workflows, checks the syntax of the playbooks, and fails if a Vault file isn't encrypted or a commit holds a key or token. The secret scan looks at every commit on the branch, so a secret stays reported after a later commit removes it: replace the secret, then take the commit out of the branch.
+- **`unit`** tests logic without a server: which stale ufw rules are kept for an open SSH session, the final ufw rules of each role, every template (rendered with the real settings, and read by the program it's for where possible), what happens to pending changes when a run fails, what stops the purge, adopting an existing Postgres cluster, restarting a container without harming its data, what the host reserve sets, the default container limits and the container total, which watchdog driver is used, which Postgres settings aren't in use yet, what the health line says, some of the checks in `verify.yml` (with made-up server states), when a load test stops, what it concludes and that it cleans up (with recorded measurements), the verdict on an overload and what a session does when something goes wrong (with recorded measurements and a made-up server), and what a dry run reports and may run. A few tests need sshd or PostgreSQL, which WSL doesn't have: they are skipped there and run in CI.
 
 ### In CI
 
@@ -139,15 +141,17 @@ A push takes about 20 minutes. The repo is public, so the minutes are free. A ne
 | Job | What it shows |
 |---|---|
 | `static`, `unit` | The local checks. |
-| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. |
+| `base` | Logins work as described under [Access](#access). A run that fails still applies the settings it changed, but never a broken sshd config. systemd feeds the kernel's watchdog, which also replaces a driver without hardware. The purge removes what's on the list, and stops before it removes anything else. |
 | `lockout` | A stale ufw rule that an open SSH session needs is kept, others are deleted, and if new SSH logins fail, the rollback timer turns ufw off. |
 | `tailscale` | The package from Tailscale's own repository, the route and the firewall rules. Joining the tailnet is faked. |
-| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. |
+| `incus` | The server, and the WSL client built from source; a container is launched, used and deleted. A container that doesn't fit in the container total is refused, and one that takes too much memory, or runs a fork bomb, harms only itself. |
 | `garage` | Buckets and key permissions. Objects survive deleting and rebuilding the container. |
 | `database` | Logins. Rows survive a rebuild, also one that is interrupted. |
-| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. New memory limits restart both containers without losing data, also when a shutdown hangs or a run is cut off. |
+| `backup` | A backup and a point-in-time restore. Backups carry on after a rebuild of `db`. Settings that Postgres rejects never stop it. Postgres and Garage restart themselves when they are killed, without losing confirmed writes, and are given up when they can't start. Postgres survives a query that runs out of memory. New settings restart both containers without losing data, also when a shutdown hangs or a run is cut off. New memory caps need no restart. The [host reserve](#who-goes-first) under load: new logins stay quick while the containers use all of the CPU or the whole container total, and the CPU is shared by priority. The [health line](#health-line) reports real failures, until they are solved or acknowledged. |
+| `loadtest` | [Load tests](#load-tests) of a few seconds work, and clean up after a normal, a stopped, a killed and a cut-off run. The container count ends at the container total. A backup under load succeeds, and one whose test is stopped goes on and leaves the repository healthy. |
+| `overload` | [Overload tests](#overload-tests) of a few seconds: containers that take too much memory, disk space or processes, more clients than `db` takes, and everything at once during a backup. Each ends in a pass and cleans up. A session is refused while the health line reports a problem, can be stopped, and ends by itself when WSL is gone. |
 | `e2e` | The whole of `site.yml` on a clean server. A dry run reports exactly what a real run then does. `verify.yml` fails on the right checks when something is broken on purpose. |
-| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a new backup succeeds, and a further run changes nothing. |
+| `upgrade` | This version applied on top of the previous one, as on the laptop: rows, objects and backups from before are still there, a container without a memory cap gets one, `db` gets its other limits without a restart, a new backup succeeds, and a further run changes nothing. |
 
 The jobs for a layer (`tests/integration/`) apply it with the layers below it, apply it again (which must change nothing), and run `verify.yml` for it. The settings that differ in CI are in `inventory/group_vars/ci.yml`. `tests/target/verify-checks` lists every check in `verify.yml`, with a reason for each one that a runner can't pass; a job fails if the list is wrong or a check didn't run.
 
@@ -155,7 +159,7 @@ The `upgrade` job starts from `main`, or on `main` from its previous commit (`te
 
 ### When a run fails
 
-1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `e2e`, `upgrade`.
+1. If several jobs are red, start with the lowest layer: `static`, `unit`, `base`, `lockout`, `tailscale`, `incus`, `garage`, `database`, `backup`, `loadtest`, `overload`, `e2e`, `upgrade`.
 2. Read the end of the failed step: `gh run view <run id> --log-failed`, or the job's page. The tests print `ok: …` for what worked and `FAILED: …` for what didn't. The output of each playbook run is in the folded group `ansible-playbook …` above that; for `verify.yml`, the last task names the failed checks.
 3. The groups `diagnose: <layer>` in the last step have the server's state at that moment: services, logs, firewall, containers. Secrets are replaced by their names.
 4. If nothing in the repo changed, or a download failed, look for a cause outside: a package, an image, a slow mirror. `gh run rerun <run id> --failed` tries again.
@@ -164,8 +168,9 @@ These tests refuse to run in WSL. To try a fix, push it to a branch.
 
 ### What CI doesn't prove
 
-- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid.
-- **Reboots.** CI checks that things are set to start at boot, not that they do.
+- **Laptop hardware:** Wi-Fi power saving, the netplan files, the battery, the lid, the watchdog in its chipset, the graphics driver, firmware updates.
+- **Removing `cloud-init`.** The runner's own agent needs it, so it stays there (`purge_exceptions`).
+- **Reboots.** CI checks that things are set to start at boot, not that they do. Nor that the watchdog or a panic really restarts the server, that the health line reports such a restart, or that the memory for crash dumps is free after one.
 - **A real Tailscale join**, and reaching the server and its containers through the tailnet.
 
 So run `ansible-playbook verify.yml` after applying a change to the laptop. It covers the hardware and the tailnet. After a reboot, run it again. Only a first Tailscale login is tested nowhere.
@@ -181,6 +186,126 @@ So run `ansible-playbook verify.yml` after applying a change to the laptop. It c
 - **A template or file with a secret:** `diff: false`, or `no_log: true` on the task.
 - **A local check:** an executable in `tests/checks/<group>/`. It runs from the repo root with the pinned tools on `PATH`.
 - **A pinned tool:** Python tools are in `tests/requirements.in` (its header says how to rebuild the lock file), others in `tests/tools.txt`. Dependabot opens a monthly PR for the Python tools and one for the GitHub Actions; `tests/tools.txt` is updated by hand.
+
+## Load tests
+
+`loadtest.yml` measures what the hardware can do, then puts load on the real services and says where their **saturation point** is: the load beyond which they do no more work, only slower work. Last, it shows how the server behaves with everything busy at once. It's never part of `site.yml`, and the server gets slow while it runs.
+
+```bash
+ansible-playbook loadtest.yml                  # run all tests except backup: about 75 minutes
+ansible-playbook loadtest.yml --tags stop      # stop a running test, from another terminal
+ansible-playbook loadtest.yml --tags results   # fetch the results of a test that lost its connection
+```
+
+The results go to `docs/load-tests/` in this repo, as `<date>-<time>-<tests>.md` for reading and `.json` with everything that was measured. Commit the ones you want to keep.
+
+That run takes about 75 minutes and writes about 30 GB to the disk. The test `backup` isn't part of it, because it makes a real extra backup: it only runs when you ask for it by name. In parts, for example on different days, as measured on 2026-12-29 before the guardrails:
+
+| `-e loadtest_tests=` | Takes about | Writes about |
+|---|---|---|
+| `containers,cpu,memory,disk,network` | 20 minutes | 7 GB |
+| `garage,db` | 40 minutes | 17 GB |
+| `combined,backup,wsl`, with a backup under load | 35 minutes | 8 GB |
+| `backup` with `-e loadtest_backup_load=false`, to compare with | 7 minutes | 3 GB |
+
+- **`containers`:** how many containers that do nothing fit next to the ones that run already, how long each takes to launch and how much memory it takes. Each has the default memory cap. The test ends when the container total has no room for another one. On a server without a container total it stops while the next one could still use its whole cap and leave 768 MiB available (`loadtest_containers_memory_left_mib`), when one took more than 2 minutes to launch, or after 30. So the same settings work with and without guardrails. All of its containers are deleted before the next test.
+- **`cpu`, `memory`, `disk`, `network`:** what the host's hardware can do, one at a time and 30 seconds for each measurement.
+  - `cpu` and `memory` use `sysbench`, with one thread and with one for each core. The memory test uses 32 MiB, inside the capped load container.
+  - `disk` uses `fio`: large sequential and small random reads and writes, past all caches. It does the same on the host's filesystem and in the Incus pool, which is a file on that filesystem, so the difference is the cost of the pool. On the host it can only write to one file of 2 GiB (`loadtest_disk_mib`), which gets its full size at the start.
+  - `network` measures the delay between the server and WSL, and the speed in both directions, over SSH. It shows the Wi-Fi and Tailscale together. WSL does the measuring, so it only works while the playbook runs.
+- **`garage`:** uploads, then downloads, of small objects (128 KiB) and of large ones (8 MiB) with `wrk`, on a scratch bucket in the real `garage`. Each step has more connections and works like a step of `db`. The scratch bucket holds about 800 MB, and uploads replace its objects over and over.
+- **`db`:** mixed reads and writes (three to one) with `pgbench`, on a scratch database of about 600 MB in the real `db`. Each step has more clients, takes a minute, and gives the throughput and the response times. The test ends after two steps in a row that did less than 10% more work than the best before them. The results name the resource that ran out there: CPU, disk or memory.
+- **`combined`:** the same load on `db` (4 clients) and `garage` (4 connections, small objects) at the same time, while containers are launched and deleted. The results show it next to each of them alone with the same load, which the test measures first.
+- **`backup`** (only with `-e loadtest_tests=backup`, or in a longer list)**:** that combined load while the nightly backup's own service makes a real backup. The results say whether the backup finished, and how much longer it took than the last one of the same type that copied about as much without load.
+  - **It's one extra backup** in the repository, like any other: it can make the oldest differential one expire a day early. The nightly timer isn't touched.
+  - **It has the scratch database to copy too** (600 MB, where a night copies a few MB). For a fair comparison, first run `-e loadtest_tests=backup -e loadtest_backup_load=false`. That makes the same backup without load, so it's one more extra backup.
+  - **It doesn't start when the nightly backup would be a full one** (Sunday). An extra full backup would make the oldest one expire, and with it about a week in which `db` can be restored to any moment.
+  - **After 15 minutes the load stops** and the backup goes on alone (`loadtest_backup_load_minutes`). If the backup fails under load, the results say so, and the test makes it again without load.
+  - **If you stop the test, the backup goes on** by itself, as at night.
+- **`wsl`:** what a user gets over the network: the time for a read and for a write in the scratch database with one `psql`, and an upload and a download with the AWS CLI, at most 64 MiB each. The results show them next to the delay and speed of the network alone, measured just before. If a service does about what the network does, the network is what holds it back, and not the service. WSL makes this load, and it ends when the playbook does.
+
+Except for `wsl`, the load comes from a temporary container on the server, so the Wi-Fi doesn't count. Choose the tests with, for example, `-e loadtest_tests=garage,db`. The other settings are in `roles/loadtest/defaults/main.yml`, for example `-e loadtest_step_seconds=120`.
+
+### When a test stops by itself
+
+| Condition | Setting |
+|---|---|
+| The CPU reaches 85 °C | `loadtest_temperature_limit_c` |
+| All load tests so far have written 200 GB together | `loadtest_written_limit_gb` |
+| Less than 20 GiB of disk space is free | `loadtest_disk_free_limit_gib` |
+| Two SSH logins in a row take 5 seconds or more, or there is none for 2 minutes | `loadtest_ssh_login_limit_s`, `loadtest_ssh_silent_limit_s` |
+| Less than 256 MiB of memory is available | `loadtest_memory_limit_mib` |
+| It takes more than 120 minutes | `loadtest_max_minutes` |
+
+- [Overload tests](#overload-tests) switch off the conditions for SSH and memory (`loadtest_ignore`). No others can be switched off.
+- WSL logs in every few seconds during a test. That's how the logins are timed, and it's also a sign of life: if you press Ctrl-C, or WSL or the network goes away, the test stops within about 2 minutes.
+- What the tests have written in total is counted in `/var/lib/homeserver-loadtest/written` on the server. It includes what everything else writes during a test. To allow more, raise the limit with `-e`.
+- **Near the nightly backup** a test doesn't start: from 2 hours before it until an hour after its start, or while a backup runs. `-e loadtest_during_backup=true` starts it anyway.
+
+### What a test leaves behind
+
+The scratch database and its login, the scratch bucket and its key, the containers (all named `loadtest…`) and the file for the disk test are removed when the test ends, also when it is stopped or fails. systemd does that on the server, so it doesn't need WSL. Your own databases, buckets and containers aren't touched. It tries for at most 10 minutes. Whatever is left then is named in the results, and the next `--tags stop` tries again. If the server restarts during a test, the leftovers stay until you run `--tags stop` or the next test. `verify.yml` reports them.
+
+- **The backup** that the test `backup` made stays in the repository until it expires, like any other.
+- **WAL archive:** what a test writes to `db` also goes to the WAL archive in Garage, and stays there until the backups it belongs to expire, up to about two weeks. Until then it takes disk space, and a point-in-time restore over that period replays it.
+- **Garage** frees the disk space of deleted and replaced objects about 10 minutes later.
+- The program itself stays in `/usr/local/lib/homeserver-loadtest`, so that a stop always works. Its log: `journalctl -u homeserver-loadtest`.
+
+## Overload tests
+
+`overload.yml` pushes the server past its saturation point in ten known ways, and judges each time whether the **guardrails** held. The overloads are fixed, so one that failed can be repeated exactly after a fix.
+
+**Only run it in a session that you agreed to, while you are near the laptop.** The server gets slow, `db` and `garage` may restart, and if the guardrails fail the watchdog may restart the server. If that fails too, someone has to press the power button.
+
+```bash
+ansible-playbook overload.yml                              # all of them: about 50 minutes
+ansible-playbook overload.yml -e overloads=memory,cpu      # one or some of them
+ansible-playbook overload.yml --tags stop                  # stop, from another terminal
+tail -F ~/.local/state/homeserver-overloads/log            # what it is doing now
+```
+
+A session doesn't start while the [health line](#health-line) reports a problem, also one that is over and not acknowledged, or if it could overlap with the nightly backup: at most from 1 hour after it until 104 minutes before it. The last overload makes a real extra backup, so it doesn't run when the nightly one would be a full one (Sunday).
+
+| Overload | What it does | Takes about | Writes about |
+|---|---|---|---|
+| `cpu` | 4 containers with 8 busy loops each | 4 minutes | - |
+| `memory` | As many containers as the container total allows, at most 8. A program in each takes more memory than its cap, is killed, and starts again | 5 minutes | - |
+| `processes` | 4 containers that each try to have 2500 processes | 4 minutes | - |
+| `disk_speed` | 3 containers with small writes that wait for the disk, and a large file that is written and read | 4 minutes | 2 to 5 GB |
+| `disk_space` | A container takes disk space until it's refused, or until 20 GiB is left in the Incus pool. It only reserves the space, so it writes nothing | 3 minutes | - |
+| `network` | 8 clients in WSL upload and download objects | 4 minutes | 0.5 GB |
+| `db_connections` | 60 clients in WSL, where `db` takes 30 | 4 minutes | - |
+| `creating_containers` | 4 at a time are launched and deleted, over and over | 4 minutes | 1 GB |
+| `everything` | Containers that overload the CPU, memory and disk, load on `db` and `garage`, more clients than `db` takes, and containers launched and deleted | 8 minutes | 3 to 5 GB |
+| `backup` | The same during a backup | 10 minutes | 3 to 5 GB |
+
+Together about 50 minutes and 10 to 17 GB, which counts towards the 200 GB of all load tests. These numbers are estimates until the first session. The exact settings are `loadtest_overloads` in `roles/loadtest/defaults/main.yml`.
+
+**The load stays within the rules for any workload.** It runs in containers with the default memory cap, without privileges or raised limits, or comes from WSL with a scratch login. Nothing writes to the host's own filesystem, and SSH, firewall and network settings aren't touched.
+
+### The verdict
+
+An overload **passes** if all of these hold, and **fails** if one doesn't:
+
+- A new SSH login worked within 10 seconds, every time. WSL tries one every 5 seconds, until the server has recovered. One that can't connect counts as missed.
+- No confirmed write is lost. WSL writes to `db` and `garage` every second, records each one that was confirmed, and compares them afterwards. A write without an answer doesn't count, because it may be there or not.
+- Everything is healthy within 5 minutes after the load, without help: the health line has no ongoing problem, and both services confirm writes.
+- The server didn't restart. A restart by the watchdog is a fail.
+
+It's **undecided** if nothing failed but the evidence has a hole: the load was cut short, no login was tried for a minute, or the writes couldn't be read back. `db` and `garage` may get slow, refuse clients or restart. That isn't a fail, and the results list it.
+
+After a fail the next overload still runs, unless the server restarted, didn't recover, or something couldn't be removed.
+
+The results go to `docs/load-tests/`: one file per session with all verdicts next to each other, and one per overload with the measurements, the settings and the command to repeat it. The playbook fails if not every overload passed.
+
+### How it ends
+
+- **By itself:** each load has a fixed time, and the server ends and removes everything after at most 8 minutes (20 for `everything` and `backup`), also when WSL is gone.
+- **For the laptop's sake:** at 85 °C, at 200 GB written by all load tests, or with less than 20 GiB free on the server. Slow SSH and low memory don't stop it, because they are what it tests.
+- **`--tags stop`** ends the load, waits for the clean-up and judges what there is. It keeps trying for 2 minutes on a busy server. If it couldn't reach the server it says so, and the load there still ends by itself.
+- **If a session was cut off,** its last writes and scratch data are kept, so that they can be compared. `--tags stop` does that and removes them. No other session starts before.
+
+After a session, acknowledge what the health line lists (`homeserver-health ack`): killed programs in the containers of an overload are expected.
 
 ## Access
 
@@ -221,12 +346,112 @@ LAN fallback (Tailscale down): add `-e homeserver_address=192.168.0.62` to any `
 | Security updates | unattended-upgrades daily; **never restarts on its own**. A pending restart shows in the login message: restart by hand with `sudo reboot`. | `updates` |
 | Swap | zram (`ram / 2`, zstd, priority 100) used first; `/swap.img` (3.3 GiB, priority -1) as fallback. | `swap` |
 | Lid and sleep | logind ignores the lid (and suspend/hibernate keys); sleep, suspend and hibernate are disallowed and their targets masked. | `power` |
+| Hangs and panics | the server restarts by itself, see [Watchdog and kernel panics](#watchdog-and-kernel-panics). | `watchdog` |
 | Wi-Fi power saving | off, set by `homeserver-wifi-powersave-off.service` whenever `wlp2s0` appears. | `wifi` |
 | Ethernet | `enp1s0` is optional DHCP: boot doesn't wait for it, and plugging in a cable just works. | `network` |
-| Login message | warns when a filesystem is at least `base_disk_warn_percent` (85%) full. `btop` is installed. | `login` |
+| Tools | `btop` is installed. The message at login is the [health line](#health-line). | `login` |
 | Battery | `battery_conservation_mode` in `inventory/group_vars/all/vars.yml` (charge limit ~60%, on since the battery was replaced). After changing it, run `ansible-playbook site.yml --tags battery`. | `battery` |
+| Unused packages and memory | purged, or kept from loading: see [What was removed](#what-was-removed). The journal is kept on disk (`/var/log/journal`). | `purge` |
 
-Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps; only CI sets it.
+Interface names (`wifi_interface`, `ethernet_interface`) are in `inventory/group_vars/all/vars.yml`; tunables are in `roles/base/defaults/main.yml`. `laptop_hardware: false` skips the `wifi` and `network` steps, and the graphics driver in `purge`; only CI sets it.
+
+### What was removed
+
+The base role purges what a standard Ubuntu Server has and this laptop doesn't use. The list is `purge_packages` in `inventory/group_vars/all/vars.yml`.
+
+| What | Why |
+|---|---|
+| `kdump-tools`, and the 320 MB of RAM reserved at boot for it | Crash dumps were switched off. |
+| The `amdgpu` driver (kept from loading, about 21 MB) | The screen runs on `radeon`. |
+| `snapd` with its snaps | Its only app was a checker for Ubuntu's hardware certification. |
+| `networkd-dispatcher` | Its only hook tells `chrony` when the network comes or goes. `chrony` keeps trying without it. |
+| `upower`, `modemmanager`, `multipath-tools`, `open-iscsi`, `bolt` | For desktops, modems, storage arrays and Thunderbolt. |
+| `rsyslog` | It wrote a second copy of the journal. Read the logs with `journalctl`. Its old files in `/var/log` (`syslog`, `auth.log`, `kern.log`) stay, and can be deleted. |
+| `open-vm-tools`, `cloud-init` (and `cloud-init-base`, its contents) | For virtual machines, and for the first boot. |
+| `lxd-installer`, `lxd-agent-loader` | For LXD. This server has Incus. |
+| `packagekit`, `software-properties-common` | For graphical package managers. The second one needs the first, and is only the command `add-apt-repository`. |
+| `apport`, `apport-core-dump-handler` | Crash reports to Ubuntu. |
+
+- **Before it removes anything,** the role simulates the purge. If apt would also remove (or install) a package that isn't on the list, the run stops and names it. The only others allowed are the metapackages `ubuntu-server` and `ubuntu-server-minimal`, which have no files of their own.
+- **To see what would go,** run `ansible-playbook site.yml --tags purge --check --diff`: it prints `To purge: …`.
+- **The memory and the driver need a restart.** Until then `verify.yml` fails on `no_crash_memory` and `graphics_driver`.
+- **Kept on purpose** (`keep_packages`): `lvm2`, `polkitd`, `wpasupplicant`, `unattended-upgrades`, `fwupd`, `udisks2`, `sysstat`, `systemd-resolved` and `chrony`. They are marked as manually installed, because nothing else may need them now that the metapackages are gone. The libraries that the purged packages used are still there. `sudo apt autoremove` removes them and is safe: `verify.yml` checks that it would leave these packages alone.
+- **`udisks2` stays for `fwupd`,** which finds the EFI partition with it. Without it there are no updates for the BIOS or for Secure Boot's list of revoked keys.
+- **Firmware updates:** `fwupdmgr update`, by hand. Without `upower`, `fwupd` doesn't check the power supply or the battery any more, so make sure the charger is plugged in.
+
+### Watchdog and kernel panics
+
+A watchdog is a timer that restarts the server when it runs out. systemd keeps resetting ("feeding") it, so it only runs out if systemd, or everything, has stopped working for `watchdog_timeout` (3 minutes). systemd feeds it at least every 90 seconds, so on a busy server it can be 90 seconds late without a restart. Add about 90 seconds for the reboot itself.
+
+`watchdog_driver` in `inventory/group_vars/all/vars.yml` chooses the timer. To change it, edit that line and run `ansible-playbook site.yml --tags watchdog`. No reboot is needed.
+
+| What happens | `sp5100_tco`: the laptop's chipset | `softdog`: a timer in the kernel |
+|---|---|---|
+| systemd has crashed or is stuck, or no program gets to run | restarts | restarts |
+| Kernel panic | restarts after 10 seconds, without the watchdog (`kernel.panic`) | the same |
+| The kernel itself hangs, with its timers stopped | restarts | **stays down**: its own timer has stopped too |
+| The hardware is stuck | usually restarts | **stays down** |
+| systemd is fine, but SSH, the network or a container isn't | nothing | nothing |
+| A shutdown that hangs | restarts after at most 10 minutes, except in the very last step, where the kernel turns the watchdog off | the same |
+
+For what stays down, hold the power button. **This laptop uses `softdog`.** Its firmware keeps the chip disabled ("Watchdog hardware is disabled" in the kernel's log), and the BIOS has no option for it. If a chosen driver finds no hardware, the kernel's takes its place. The server is then still protected, and `verify` fails on "the watchdog's driver is …" until you set `watchdog_driver: softdog`. If neither works, no watchdog runs, `homeserver-watchdog.service` fails, and `verify` fails too. `journalctl -u homeserver-watchdog` says what happened.
+
+**If it restarts the server over and over:** the watchdog only starts 5 minutes after a boot, so there are a few minutes in each round to log in and turn it off:
+
+```bash
+ssh root@homeserver.tail1a72b9.ts.net \
+  'systemctl disable --now homeserver-watchdog.timer; systemctl stop homeserver-watchdog.service'
+```
+
+At the laptop: open the GRUB menu (press Esc just after it starts), press `e`, add `systemd.mask=homeserver-watchdog.service` to the line that starts with `linux`, and press Ctrl+X. The next `site.yml` turns the watchdog on again. A panic at the very start of a boot doesn't restart the server, because the setting isn't loaded yet: the message stays on the screen.
+
+**Testing it.** These two commands only look:
+
+```bash
+ansible-playbook verify.yml --tags watchdog
+ssh root@homeserver.tail1a72b9.ts.net 'for i in 1 2 3; do cat /sys/class/watchdog/watchdog0/timeleft; sleep 5; done'
+```
+
+In the second, the number has to go down by about 5 each time, or jump back up to 180. If it stands still, the timer isn't counting and won't restart anything.
+
+The real tests restart the server without a clean shutdown. Do them only when you are near the laptop, no backup is running, and `db` and `garage` are stopped (`incus stop db garage`; they start again at boot). Run `sync` on the server first.
+
+- **A panic:** `echo c > /proc/sysrq-trigger` as root. It should answer again after about a minute (measured on 2026-12-29: 70 seconds, and `db` and `garage` after 87).
+- **The watchdog:** `kill -SEGV 1` as root. systemd crashes and stops feeding it, while everything else runs on. The server should restart after about 3 minutes (measured: it answered after 251 seconds, and `db` and `garage` after 255). If it hasn't after 6, the watchdog doesn't work: `systemctl` is gone too, so restart with `sync; echo b > /proc/sysrq-trigger`.
+
+For the second, start the watchdog first if the last boot was less than 5 minutes ago: `systemctl start homeserver-watchdog`. Afterwards run `ansible-playbook verify.yml`. It waits until the watchdog has started. The watchdog test shows that the timer restarts the server, but not that it survives a hanging kernel. For that there is only the table.
+
+## Health line
+
+Every login ends with one line that says that all is OK, or with what is wrong (the `health` role, `--tags health`):
+
+```
+Health: all OK (checked 28 Dec 18:27 UTC)
+
+*** Health: 2 problems (checked 28 Dec 18:32 UTC) ***
+  - host: tailscaled.service has failed, since 28 Dec 18:30 UTC
+  - db: it reached its memory cap, and the kernel killed postgres, on 28 Dec 18:29 UTC
+  What is over stays here until you acknowledge it: sudo homeserver-health ack
+```
+
+| It reports | Until |
+|---|---|
+| A failed service on the host, in `db` or in `garage`, also while systemd keeps trying to start it | it works again, or `systemctl reset-failed <service>` |
+| `db`, `garage`, or Postgres or Garage in it isn't running, also if you stopped it yourself, or it is still starting | it runs |
+| A failed backup, or none for 26 hours | there is a newer one, also one made by hand |
+| A filesystem that is at least `health_disk_percent` (85%) full | it has space again |
+| Something that couldn't be checked, for example because Incus doesn't answer | it can be checked |
+| Processes that the kernel killed for lack of memory, on the host or in any container, and which cap was reached | you acknowledge it |
+| A restart that nobody asked for: after a panic, by the watchdog, or after a loss of power | you acknowledge it |
+
+**Acknowledge** what is over with `sudo homeserver-health ack`. It prints what it takes off the list. Problems that are still there stay.
+
+- **It never slows down a login.** `homeserver-health.timer` runs the check 3 minutes after a boot, and then again 5 minutes after the last one ended. The login only prints the last result, from memory. If that is older than 15 minutes, or there is none yet, the login says so: `*** Health: unknown. …`.
+- **To check now:** `sudo homeserver-health check`. `homeserver-health` prints the last result again, and `--json` after either gives it to programs.
+- **Not every cause can be told apart.** Only a panic leaves a record, and the watchdog only with `sp5100_tco`. With `softdog`, a restart by the watchdog looks the same as a loss of power. A reboot or shutdown that you asked for isn't reported, unless it hung.
+- **It isn't an alert.** It only shows when you log in, and it can't tell that a service works, only that systemd has it running. `ansible-playbook verify.yml` tests that.
+
+The settings are in `roles/health/defaults/main.yml`. What the check remembers is in `/var/lib/homeserver-health`, and the last result in `/run/homeserver-health`.
 
 ## Incus (EC2)
 
@@ -270,14 +495,52 @@ Homelab owner's part, once:
 
 Ubuntu 26.04 ships no Incus web UI package (`incus-ui-canonical` comes only from the third-party Zabbly repository), so `https://homeserver:8443` serves the API only. Use the CLI for now.
 
-### Conventions and RAM budget
+### Conventions and memory budget
 
-The laptop has 3.0 GiB RAM, so:
+The laptop has 3.3 GiB of usable RAM, so:
 
 - **System containers by default.** They share the host kernel and cost little more than the processes in them.
-- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most).
-- Rough budget: host + Incus ~700 MiB, Garage ~256 MiB (limit; it uses well under that), `db` (Postgres) ~512 MiB, leaving ~1.5 GiB for everything else. Give long-running containers a `limits.memory`.
-- `verify` launches a small Ubuntu container and deletes it afterwards; it never starts a VM.
+- **VMs only when needed** (another kernel, Docker-heavy work), 1–2 at most, each with an explicit `limits.memory` (1 GiB at most). Without one, a VM gets the 256 MiB meant for containers.
+- `verify` launches a small Ubuntu container with the default limits and deletes it afterwards; it never starts a VM.
+
+Containers can't take the memory that the host needs:
+
+| Setting in `inventory/group_vars/all/vars.yml` | Now | What it does |
+|---|---|---|
+| `host_reserve_memory` | 1 GiB | **Host reserve**: kept for the kernel, SSH, Tailscale and Incus. |
+| `db_memory_limit` | 512 MiB | Cap of `db`. |
+| `garage_memory` | 256 MiB | Cap of `garage`. |
+| `incus_default_memory` | 256 MiB | Cap of a container launched without one. |
+
+- The **container total** is the usable RAM minus the host reserve. With 3366 MiB of RAM that is 2342 MiB, of which `db` and `garage` take 768 MiB, so 1574 MiB is left. The `incus` role reads the RAM on each run, so after a change to the host reserve or to the RAM, run `ansible-playbook site.yml --tags incus`.
+- Incus adds up the caps, not what is really used, and stopped containers count too. It refuses a container that doesn't fit: `Reached maximum aggregate value "2342MiB" for "limits.memory" in project "default"`. See what is taken with `incus project info default`. The total covers Incus's `default` project, so don't create others.
+- Ask for a larger cap with `incus launch images:ubuntu/24.04 web --config limits.memory=512MiB`, or `incus config set web limits.memory=512MiB` later. Use a size, not a percentage: Incus can't add those up.
+- A process that takes too much is killed inside its own container. A container with a cap gets no swap.
+- Now and then the kernel then also kills the container's own systemd, and the whole container ends. Incus starts it again within seconds (`boot.autorestart` in the default profile), up to 10 times in a minute. After `incus stop` it stays stopped.
+- A new cap applies at once, without a restart. If it's lower than what the container is using, processes in it can be killed. That also goes for the default cap, when it first reaches a container without one.
+- If the existing containers don't fit, the role stops before it changes any limit, and lists their caps.
+
+### Who goes first
+
+When containers and host want more than there is, they get it in this order: **the host, `db`, `garage`, all other containers**.
+
+| | Memory that stays in RAM | CPU weight | Processes |
+|---|---|---|---|
+| Host services (`system.slice`) | 268 MiB | 1000 | |
+| Logins (`user.slice`) | 64 MiB | 1000 | |
+| systemd itself (`init.scope`) | 32 MiB | 1000 | |
+| `db` | | 100 | 1000 |
+| `garage` | | 50 | 1000 |
+| Any other container | | 5 | 500 |
+
+The numbers are in `inventory/group_vars/all/vars.yml`. The `host_reserve` role applies the host's, the `incus`, `garage` and `database` roles those of the containers. None of them restarts anything.
+
+- **CPU:** no core is set aside. A weight only counts while others want the CPU too, so a single busy container gets all of it. With everything busy, `db` gets twice as much as `garage` and 20 times as much as any other container. `garage` is guaranteed its share, because the others count for so little: next to `db` and 10 busy containers it still gets a quarter of what the host leaves.
+- **Memory:** the container total already keeps containers out of the host reserve. Of that, the memory in the table is also never swapped out or dropped when the host itself runs short. It's divided over SSH, Tailscale, Incus, Wi-Fi, name resolution and what a login needs (`host_protected_services`), and may be at most half of `host_reserve_memory`, or the role stops.
+- **Processes:** threads count too. A fork bomb stops at the limit of its container. In a container, systemd gives each service 15% of the limit: 75 with the default, 150 in `db` and `garage`. A service that says it can't create a thread or fork needs a higher limit, for example `incus config set web limits.processes=1000`.
+- To move another container up, give it a weight below garage's 50: `incus config set web limits.cpu.allowance=20%`. In spite of its name, a percentage is a weight and not a cap. Leave `limits.cpu.priority` alone: here it hardly changes anything.
+- A VM is outside all this. It runs as part of the Incus service, so its CPU time counts as the host's.
+- These settings only control resources. The role changes nothing in the settings for SSH, the firewall or the network.
 
 ## Garage (S3)
 
@@ -345,15 +608,29 @@ The role recreates/reinstalls everything in the container; the objects on `garag
 
 ### When a container's settings change
 
-A new memory limit or address for `garage` or `db` needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
+Incus applies a new memory cap, process limit or CPU weight for `garage` or `db` while the container runs. A new address, and any other setting that isn't in `incus_live_settings` (`roles/incus/defaults/main.yml`), needs a restart of the container, and the role does it in the same run. It first stops Garage or Postgres and checks that it stopped cleanly. If the container then doesn't shut down within 2 minutes, the role forces it and says so.
 
 If the service doesn't stop cleanly, the run fails, and the container stays up with the service running. Find the cause and apply the role again. The restart stays pending until it's done (`user.needs_restart` in the container's config), so the next run also finishes one that was cut off. The timeouts are in `roles/incus/defaults/main.yml`.
+
+### When Garage or Postgres dies
+
+systemd restarts them 10 seconds after their main process dies. After 10 starts within an hour the service stays down as failed, so that restarting it doesn't become the load. The settings are `service_restart_*` in `inventory/group_vars/all/vars.yml`. The roles write them to `restart.conf` in a directory next to the service, and applying them doesn't restart a running service.
+
+- **A service you stop stays stopped.**
+- **A query that uses more memory than `db` has** is killed by the kernel. Postgres then closes all connections and recovers by itself, usually within seconds. systemd leaves it running, so this doesn't count as a start.
+- **After it was given up:** find the cause with `incus exec garage -- journalctl -n 50 -u garage`, or for Postgres `incus exec db -- sh -c 'tail -n 50 /var/log/postgresql/*.log'`. Then apply the role, which starts the service again. To do it by hand:
+
+  ```bash
+  incus exec garage -- sh -c 'systemctl reset-failed garage; systemctl start garage'
+  incus exec db -- sh -c 'systemctl reset-failed postgresql@18-main; systemctl start postgresql@18-main'
+  ```
+- **Starts by hand count too.** After 10 within an hour systemd refuses the next one, until `systemctl reset-failed`. Applying the role starts the count again.
 
 ## PostgreSQL (RDS)
 
 The `database` role (`--tags database`) runs PostgreSQL in its own system container `db`:
 
-- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
+- **Container:** `images:ubuntu/26.04`, `limits.memory=512MiB`, `boot.autostart=true`, [first of the containers](#who-goes-first) for the CPU, fixed address **`10.77.0.20`** on `incusbr0` (`db_address` in `inventory/group_vars/all/vars.yml`). `security.nesting=true` is needed: Ubuntu 26.04's systemd runs its services in their own user namespaces, which Incus 6.0's AppArmor profile blocks otherwise (the container hangs at boot with no network).
 - **Data:** the custom storage volume `db-data` (pool `default`) is mounted at `/var/lib/postgresql`, so it holds the cluster (`18/main`). The `postgres` account has the fixed uid/gid 450, so a new container owns the files on it.
 - **PostgreSQL:** Ubuntu 26.04's package (PostgreSQL 18). Small-RAM settings (`shared_buffers=128MB`, `work_mem=4MB`, `max_connections=30`, …) are `db_settings` in `roles/database/defaults/main.yml`, written to `conf.d/10-homeserver.conf`; other tickets add their own `conf.d` files.
 - **Access:** listens on the container's addresses; `pg_hba.conf` allows TCP logins only from `10.77.0.0/24` (`db_hba_networks`), with `scram-sha-256`, plus loopback and peer logins inside the container. Connections from WSL come through the Tailscale subnet router, which SNATs them, so Postgres sees them from the host's bridge address `10.77.0.1` (`inet_client_addr()`), not a `100.x` Tailscale address; the bridge rule covers them. Nothing on the LAN can reach it (ufw routes only `tailscale0` → `incusbr0`).

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Overload tests of a few seconds on a throwaway server with garage, db, the host
+# reserve and the health line. They show that overload.yml works, judges and cleans up,
+# and nothing about what the laptop can take.
+# - A session with light overloads, one of them during a backup, ends in a pass for each.
+#   A program in a container that takes more than its cap was killed, and its disk space
+#   came from the Incus pool.
+# - The next session is refused until that kill is acknowledged.
+# - A session that is stopped ends the load and runs no other overload.
+# - When WSL is gone, the load ends by itself, and a stop finishes the session later.
+# Each time everything it created is gone, and nothing else changed, also not what has a
+# name like its own.
+set -euo pipefail
+. "$(dirname "$0")/../target/lib.sh"
+
+results=$TARGET_STATE/overloads
+sessions=$TARGET_STATE/sessions
+postgres() { in_db runuser -u postgres -- psql -XAtc "$1"; }
+garage() { in_instance garage garage json-api "$@"; }
+# A session at any time of day.
+overload() { # overload <name> <loadtest_overloads as JSON> <ansible-playbook arguments>...
+  playbook "$1" overload.yml -e "{\"loadtest_overloads\": $2}" -e loadtest_during_backup=true -e loadtest_disk_free_limit_gib=2 \
+    -e loadtest_overload_sessions="$sessions" -e loadtest_results_dir="$results/$1" "${@:3}"
+}
+result() { jq --raw-output "$3" "$results/$1"/*-overload-"$2".json; } # result <session> <overload> <jq filter>
+things() {
+  ~/.local/bin/incus list homeserver: --format=csv --columns=n | sort
+  postgres "select datname, pg_get_userbyid(datdba) from pg_database order by 1"
+  postgres "select rolname from pg_roles order by 1"
+  tests/target/psql app -c "select count(*), sum(n) from overload_rows"
+  garage ListBuckets | jq --raw-output '.[] | "\(.id) \(.globalAliases)"' | sort
+  garage ListKeys | jq --raw-output '.[].name' | sort
+}
+nothing_left() { expect "$1: everything is as before" "$before" "$(things)"; }
+wait_until() { # wait_until <what> <command>...
+  local try
+  for try in {1..300}; do
+    if "${@:2}"; then return; fi
+    sleep 1
+  done
+  cat "$TARGET_STATE/waiting.log"
+  fail "Not within $try s: $1"
+}
+# The most processes that a container of an overload has.
+processes() { cat /sys/fs/cgroup/lxc.payload.loadtest-*/pids.current 2>/dev/null | sort -n | tail -n 1; }
+processes_are_up() { [ "$(processes || true)" -ge 480 ] 2>/dev/null; }
+is_over() { [ "$(systemctl show --property=ActiveState --value homeserver-loadtest)" = inactive ]; }
+family() { # family <process>: it and everything it started
+  local child
+  echo "$1"
+  for child in $(pgrep --parent "$1"); do family "$child"; done
+}
+
+tests/target/packaged-incus-client
+tests/target/apply --skip purge base,host_reserve,incus,garage,database,health
+# A runner may have a failed service of its own, and a fuller disk than the laptop.
+sudo systemctl reset-failed
+sudo sed -i 's/"disk_percent": [0-9]*/"disk_percent": 99/' /etc/homeserver-health.json
+
+tests/target/psql app -c "create table overload_rows (n integer primary key)" \
+  -c "insert into overload_rows select generate_series(1, 1000)"
+# Somebody's own, with a name like an overload's.
+~/.local/bin/incus init --empty homeserver:loadtest-mine
+before=$(things)
+
+echo "--- A session"
+# 100 GiB at a time, so that it stops long before the pool is full.
+overload session '{
+  "hogs": {"seconds": 20, "minutes": 10, "containers": 2, "loops": 2, "memory_mib": 512, "writers": 1},
+  "disk_space": {"seconds": 10, "minutes": 10, "containers": 1, "fill_gib": 100},
+  "clients": {"seconds": 20, "minutes": 10, "from_wsl": {"connections": 40, "transfers": 2, "object_kib": 256}},
+  "backup": {"seconds": 20, "minutes": 15, "containers": 1, "loops": 1, "services": true, "launches": 1, "backup": true}}' \
+  -e '{"loadtest_overload_data": {"db": {"scale": 1}, "garage": {"small": {"count": 50}, "large": {"kib": 1024, "count": 2}},
+       "combined": {"seconds": 4, "clients": 2, "connections": 2}}}' \
+  || fail "Not every overload passed"
+nothing_left "a session"
+cat "$results"/session/*-overloads.md
+for name in hogs disk_space clients backup; do
+  cat "$results"/session/*-overload-"$name".md
+  expect "$name: a pass, with confirmed writes and logins" "pass true true true" "$(result session "$name" \
+    '"\(.verdict) \(.writes.db.confirmed >= 2) \(.writes.garage.confirmed >= 2) \(.logins >= 2)"')"
+done
+expect "both containers got their load" "finished 2" \
+  "$(jq --raw-output '"\(.outcome) \(.results.overload.containers)"' "$(dirname "$(grep -l '"name": "hogs"' "$sessions"/*/overload.json)")/server.json")"
+[[ $(result session hogs '.health[]') == *"loadtest-"*"reached its memory cap"* ]] || fail "No program reached a container's memory cap"
+echo "ok: a program that takes more than its container's cap is killed"
+[[ $(result session disk_space '.noticed | keys[]') == *"This test did, with "*" GiB left in the Incus pool"* ]] \
+  || fail "The container didn't take disk space until the limit: $(result session disk_space .noticed)"
+echo "ok: a container takes disk space, up to the limit"
+[[ $(result session clients '.noticed | keys[]') == *"a client of db: "* ]] || fail "db had room for all 40 clients, so they were no overload"
+echo "ok: more clients than db takes are refused"
+expect "the backup under load finished" "The backup finished" "$(result session backup '.noticed | keys[] | select(startswith("The backup"))')"
+expect "no results are left on the server" "" "$(sudo ls /var/lib/homeserver-loadtest/results)"
+
+echo "--- A problem that nobody has acknowledged"
+one='{"processes": {"seconds": 300, "minutes": 10, "containers": 1, "loops": 1, "processes": 800}, "after": {"seconds": 5, "minutes": 5}}'
+if overload refused "$one"; then fail "A session started although the health line reports a problem"; fi
+grep -q "The health line reports a problem" "$TARGET_STATE/refused.log" || fail "The refusal doesn't say why"
+[ ! -e "$results/refused" ] || fail "The refused session has results"
+echo "ok: a session is refused while the health line reports a problem"
+sudo homeserver-health ack
+
+echo "--- A session is stopped"
+overload stopped "$one" >"$TARGET_STATE/waiting.log" 2>&1 &
+waiting=$!
+wait_until "the processes are there" processes_are_up
+[ "$(processes)" -le 500 ] || fail "The container has $(processes) processes, more than its limit"
+echo "ok: the container has $(processes) processes"
+playbook stop overload.yml -e loadtest_overload_sessions="$sessions" --tags stop || fail "The stop failed"
+nothing_left "a stopped session"
+if wait "$waiting"; then fail "The playbook succeeded, although the session was stopped"; fi
+expect "it says so" "undecided: it was told to stop" "$(result stopped processes '"\(.verdict): \(.why)"')"
+expect "nothing failed" "[]" "$(result stopped processes '.failures | tostring')"
+grep -q "after, not run" "$results"/stopped/*-overloads.md || fail "The results don't say that the other overload didn't run"
+sudo homeserver-health ack
+
+echo "--- WSL is gone"
+overload lost '{"cpu": {"seconds": 45, "minutes": 5, "containers": 1, "loops": 2}}' >"$TARGET_STATE/waiting.log" 2>&1 &
+cut_off=$!
+wait_until "the load is on" sudo test -e /run/homeserver-loadtest/overload-begin
+# All of it at once. Ansible's workers have sessions of their own.
+mapfile -t wsl < <(family "$cut_off")
+kill -KILL "${wsl[@]}" || true
+wait "$cut_off" || true
+if is_over; then fail "The load ended before WSL was gone, so this proves nothing"; fi
+wait_until "the load ended by itself" is_over
+expect "the load is gone" "" "$(~/.local/bin/incus list homeserver: --format=csv --columns=n '^loadtest-2')"
+playbook stop-lost overload.yml -e loadtest_overload_sessions="$sessions" --tags stop || fail "The stop failed"
+nothing_left "a session that lost WSL"
+expect "the writes from before are judged" "the session was cut off 0 0" \
+  "$(result lost cpu '"\(.why) \(.writes.db.lost | length) \(.writes.garage.lost | length)"')"
+
+~/.local/bin/incus delete --force homeserver:loadtest-mine
+tests/target/verify loadtest

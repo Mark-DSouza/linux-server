@@ -7,11 +7,14 @@ garage_url: "https://garagehq.deuxfleurs.fr/_releases/{{ garage_version }}/x86_6
 
 # The container (system container, never a VM).
 garage_image: images:ubuntu/26.04
-garage_memory: 256MiB
+# The numbers are in inventory/group_vars/all/vars.yml, because verify checks them too.
+# limits.cpu.allowance in percent is only a weight (see incus_default_config).
 # security.nesting: Ubuntu 26.04's systemd needs it to start its own
 # sandboxed services (networkd, resolved, journald) in a container.
 garage_instance_config:
   limits.memory: "{{ garage_memory }}"
+  limits.processes: "{{ garage_processes | string }}"
+  limits.cpu.allowance: "{{ garage_cpu_weight }}%"
   boot.autostart: "true"
   security.nesting: "true"
 

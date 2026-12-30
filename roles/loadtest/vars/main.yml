@@ -1,0 +1,84 @@
+# What the load test program gets on stdin, for loadtest.yml and overload.yml.
+loadtest_settings:
+  tests: "{{ loadtest_tests.split(',') if loadtest_tests is string else loadtest_tests }}"
+  version: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ (playbook_dir | quote) ~ ' describe --always --dirty') }}"
+  ignore: "{{ loadtest_ignore.split(',') if loadtest_ignore is string else loadtest_ignore }}"
+  during_backup: "{{ loadtest_during_backup | bool }}"
+  max_minutes: "{{ loadtest_max_minutes | int }}"
+  # A runner in CI has no sensor.
+  require_temperature: "{{ laptop_hardware | bool }}"
+  host_seconds: "{{ loadtest_host_seconds | int }}"
+  step_seconds: "{{ loadtest_step_seconds | int }}"
+  gain: "{{ loadtest_gain | float }}"
+  limits:
+    temperature_c: "{{ loadtest_temperature_limit_c | int }}"
+    written_gb: "{{ loadtest_written_limit_gb | int }}"
+    disk_free_gib: "{{ loadtest_disk_free_limit_gib | int }}"
+    memory_available_mib: "{{ loadtest_memory_limit_mib | int }}"
+    ssh_login_s: "{{ loadtest_ssh_login_limit_s | int }}"
+    ssh_silent_s: "{{ loadtest_ssh_silent_limit_s | int }}"
+    measurement_s: 30
+  backup:
+    container: "{{ db_instance }}"
+    service: "{{ pgbackrest_timer | replace('.timer', '.service') }}"
+    time: "{{ pgbackrest_backup_time }}"
+    minutes: "{{ loadtest_backup_minutes | int }}"
+    full_day: "{{ pgbackrest_full_day }}"
+    stanza: "{{ pgbackrest_stanza }}"
+    load: "{{ loadtest_backup_load | bool }}"
+    load_minutes: "{{ loadtest_backup_load_minutes | int }}"
+  container:
+    image: "{{ loadtest_image }}"
+    memory: "{{ loadtest_memory }}"
+  containers:
+    memory_mib: "{{ (loadtest_containers_memory | replace('iB', 'B') | human_to_bytes) // 1048576 }}"
+    memory_left_mib: "{{ loadtest_containers_memory_left_mib | int }}"
+    launch_s: "{{ loadtest_containers_launch_limit_s | int }}"
+    most: "{{ loadtest_containers_most | int }}"
+  combined:
+    seconds: "{{ loadtest_combined_seconds | int }}"
+    clients: "{{ loadtest_combined_clients | int }}"
+    connections: "{{ loadtest_combined_connections | int }}"
+  wsl:
+    mib: "{{ loadtest_wsl_mib | int }}"
+  disk:
+    mib: "{{ loadtest_disk_mib | int }}"
+  garage:
+    container: "{{ garage_instance }}"
+    endpoint: "{{ garage_s3_endpoint }}"
+    region: "{{ garage_s3_region }}"
+    connections: >-
+      {{ loadtest_garage_connections.split(',') | map('int') | list if loadtest_garage_connections is string
+         else loadtest_garage_connections }}
+    small:
+      kib: "{{ loadtest_garage_small_kib | int }}"
+      count: "{{ loadtest_garage_small_count | int }}"
+    large:
+      kib: "{{ loadtest_garage_large_kib | int }}"
+      count: "{{ loadtest_garage_large_count | int }}"
+  db:
+    container: "{{ db_instance }}"
+    address: "{{ db_address }}"
+    port: "{{ db_port | int }}"
+    scale: "{{ loadtest_db_scale | int }}"
+    reads_per_write: "{{ loadtest_db_reads_per_write | int }}"
+    clients: "{{ loadtest_db_clients.split(',') | map('int') | list if loadtest_db_clients is string else loadtest_db_clients }}"
+
+# What files/overload/overload gets on stdin, for overload.yml.
+loadtest_chosen_overloads: "{{ overloads.split(',') if overloads is string else overloads }}"
+loadtest_overload_settings:
+  server: "{{ ansible_user }}@{{ ansible_host }}"
+  version: "{{ loadtest_settings.version }}"
+  sessions: "{{ loadtest_overload_sessions }}"
+  results: "{{ loadtest_results_dir }}"
+  psql: "{{ db_client_bin }}"
+  overloads: "{{ dict(loadtest_chosen_overloads | zip(loadtest_chosen_overloads | map('extract', loadtest_overloads))) }}"
+  limits:
+    login_s: "{{ loadtest_overload_login_limit_s | int }}"
+    recovery_s: "{{ loadtest_overload_recovery_limit_s | int }}"
+  probe_every_s: 5
+  write_every_s: 1
+  prepare_s: "{{ loadtest_overload_prepare_s | int }}"
+  begin_s: 180
+  recovery_wait_s: "{{ loadtest_overload_recovery_wait_s | int }}"
+  loadtest: "{{ loadtest_settings | combine(loadtest_overload_data, recursive=True) }}"
