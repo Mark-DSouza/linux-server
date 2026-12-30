@@ -1,0 +1,49 @@
+# The host's reads and writes go before those of the containers. With two containers
+# that keep the laptop's disk busy, 95% of the host's small writes then took at most
+# 0.19 s instead of 0.5 s (README, "Who goes first").
+#
+# The containers have equal weights on purpose. They share one filesystem, so when
+# another container is slowed down, db waits for its writes too: with weights like
+# those for the CPU, db's slowest writes took longer.
+- name: Install the script for the disk priority
+  ansible.builtin.copy:
+    src: homeserver-disk-priority.sh
+    dest: /usr/local/sbin/homeserver-disk-priority
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Set the disk priority
+
+- name: Install the unit for the disk priority
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/homeserver-disk-priority.service
+    content: |
+      # Managed by Ansible (host_reserve role).
+      [Unit]
+      Description=The host goes before the containers on the disk
+      Before=incus.service incus-startup.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/homeserver-disk-priority
+      TimeoutStartSec=60
+
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Set the disk priority
+
+- name: Set the disk priority at every boot
+  ansible.builtin.systemd_service:
+    name: homeserver-disk-priority.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  # A dry run hasn't installed a unit that is new, so it can't start it.
+  register: host_reserve_disk_service
+  failed_when: >-
+    host_reserve_disk_service is failed and
+    not (ansible_check_mode and 'Could not find the requested service' in host_reserve_disk_service.msg | default(''))

@@ -83,8 +83,9 @@ expect "the host's services carry on" "$before" "$(services)"
 init=$(init_of hog)
 sudo kill -KILL "$init"
 for try in {1..60}; do
-  now=$(init_of hog)
-  [ "$now" = "$init" ] || [ "$now" -le 0 ] || break
+  # While it's between the two, Incus answers with an error.
+  now=$(init_of hog 2>/dev/null) || now=0
+  [ "$now" = "$init" ] || [ "${now:-0}" -le 0 ] || break
   [ "$try" -lt 60 ] || fail "A container that ends unexpectedly isn't started again"
   sleep 1
 done

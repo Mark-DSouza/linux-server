@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import role_cases
 
-# The host's memory and CPU, as MemoryMin and CPUWeight.
+# The host's memory, CPU and disk time, as MemoryMin, CPUWeight and IOWeight.
 SERVICES = {
     "ssh.service": "16M",
     "tailscaled.service": "48M",
@@ -26,11 +26,11 @@ SERVICES = {
     "systemd-journald.service": "16M",
 }
 EXPECTED = {
-    "init.scope": {"Scope": {"MemoryMin": "32M", "CPUWeight": "1000"}},
+    "init.scope": {"Scope": {"MemoryMin": "32M", "CPUWeight": "1000", "IOWeight": "10000"}},
     # The services' parent: what they add up to.
-    "system.slice": {"Slice": {"MemoryMin": "268M", "CPUWeight": "1000"}},
+    "system.slice": {"Slice": {"MemoryMin": "268M", "CPUWeight": "1000", "IOWeight": "10000"}},
     # The default reaches each user's slice and each session in it.
-    "user.slice": {"Slice": {"MemoryMin": "64M", "DefaultMemoryMin": "64M", "CPUWeight": "1000"}},
+    "user.slice": {"Slice": {"MemoryMin": "64M", "DefaultMemoryMin": "64M", "CPUWeight": "1000", "IOWeight": "10000"}},
 } | {unit: {"Service": {"MemoryMin": memory}} for unit, memory in SERVICES.items()}
 
 
@@ -71,7 +71,7 @@ class Host:
 def apply(root, cases, *arguments, again=()):
     """Run the role for {name: settings}. Returns {name: Host}."""
     hosts = {name: Host(root / str(number)) for number, name in enumerate(cases)}
-    results = role_cases.results(root, {"name": "host_reserve"}, {
+    results = role_cases.results(root, {"name": "host_reserve", "tasks_from": "groups.yml"}, {
         name: role_cases.Case(host.root, {"host_reserve_unit_directory": str(host.units)} | cases[name])
         for name, host in hosts.items()}, *arguments, again=again)
     for name, host in hosts.items():

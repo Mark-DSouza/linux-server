@@ -666,6 +666,47 @@
         weights[services[1]] | default(garage_cpu_weight) | int != garage_cpu_weight or
         others | map(attribute='value') | map('int') | select('ge', garage_cpu_weight) | length > 0
 
+    # As it is now, and set at every boot. The containers' weights are equal, and lower.
+    - name: "host reserve: the host goes before the containers on the disk"
+      vars:
+        found: "{{ check_host_disk_first.stdout_lines }}"
+        wanted: "{{ host_protected_groups | map(attribute='unit') | map('regex_replace', '$', ' 1000') | list + ['enabled'] }}"
+        disks: "{{ found | select('match', 'disk ') }}"
+      ansible.builtin.shell: |
+        set -o pipefail
+        lsblk --noheadings --inverse --raw --output=NAME,TYPE "$(findmnt --noheadings --output=SOURCE /)" | awk '$2 == "disk" {print $1}' |
+          while read -r disk; do echo "disk $disk $(cat "/sys/block/$disk/queue/scheduler")"; done
+        cd /sys/fs/cgroup
+        for file in init.scope/io.bfq.weight *.slice/io.bfq.weight lxc.payload.*/io.bfq.weight; do
+          [ ! -e "$file" ] || echo "${file%/*} $(sed -n 's/^default //p' "$file")"
+        done
+        systemctl is-enabled homeserver-disk-priority.service
+      args:
+        executable: /bin/bash
+      register: check_host_disk_first
+      changed_when: false
+      failed_when: >-
+        disks | length == 0 or disks | reject('search', '\[bfq\]') | length > 0 or
+        wanted | difference(found) | length > 0 or
+        found | select('match', 'lxc.payload.') | reject('match', '.* 100$') | length > 0
+
+    # The pool is a file that grows. If the containers fill it, this much is still free.
+    - name: "host reserve: {{ host_disk_reserve_gib }} GiB of the disk stay free when the Incus pool is full"
+      vars:
+        found: "{{ check_host_disk_reserve.stdout.split() | map('int') }}"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        echo $(df --output=avail --block-size=1 /var/lib/incus/disks | tail -n 1)
+        $(stat --format='%s %b %B' /var/lib/incus/disks/default.img)
+      args:
+        executable: /bin/bash
+      register: check_host_disk_reserve
+      changed_when: false
+      failed_when: >-
+        found | length != 4 or
+        found[0] - (found[1] - found[2] * found[3]) < host_disk_reserve_gib * 1024**3
+      tags: [laptop_hardware]
+
 - name: "Verify: incus"
   hosts: homeserver
   gather_facts: false

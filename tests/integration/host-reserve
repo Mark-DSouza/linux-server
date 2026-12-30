@@ -5,6 +5,7 @@
 #   the settings for SSH, the firewall and the network are as before.
 # - When memory is reclaimed, a protected login keeps its memory. A process with the same
 #   protection, but not on its parent, loses it.
+# - The host goes first on the disk, also after systemd reloads.
 # - The CPU goes to the host first, then db, garage and the others. One container alone
 #   gets all of it.
 # - New logins stay quick while every container is busy on every CPU, and while the
@@ -63,6 +64,11 @@ expect "and protected now" $((64 << 20)) "$(memory_min "$session")"
 expect "no service was restarted" "$services_before" "$(services)"
 expect "the settings for SSH, the firewall and the network are unchanged" "$access_before" "$(access)"
 tests/target/verify host_reserve
+
+disk_weights() { sed -n 's/^default //p' $cgroups/{init.scope,system.slice,user.slice,lxc.payload.db}/io.bfq.weight | paste -sd ' '; }
+expect "the host goes before the containers on the disk" "1000 1000 1000 100" "$(disk_weights)"
+sudo systemctl daemon-reload
+expect "also after systemd reloads" "1000 1000 1000 100" "$(disk_weights)"
 
 echo "--- Memory is reclaimed"
 
