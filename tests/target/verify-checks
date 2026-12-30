@@ -58,6 +58,8 @@ check_firmware_updates  skipped: a runner has no firmware that fwupd can update
 check_host_memory_protected
 check_host_session_protected
 check_host_cpu_first
+check_host_disk_first
+check_host_disk_reserve  skipped: a runner's disk is smaller than the Incus pool may get
 
 # --- incus
 check_incus_pool_btrfs_loop

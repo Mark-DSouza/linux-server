@@ -150,7 +150,7 @@ changed: Restart after a kernel panic
 would run: Schedule ufw disable in 10min in case SSH is cut off
 would run: Delete stale rules (allow 8081/tcp comment 'base: no longer declared')
 would run: Cancel the rollback timer
-changed: Reserve memory and CPU time for the host's groups
+changed: Reserve memory, CPU and disk time for the host's groups
 changed: Add Tailscale's apt signing key
 changed: Turn on IPv4 forwarding
 would run: Advertise 10.77.0.0/24

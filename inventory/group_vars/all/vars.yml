@@ -50,6 +50,7 @@ purge_packages:
   - apport
   - apport-core-dump-handler  # needs apport
   - bolt
+  - landscape-common  # its welcome message made one login a minute slow
 # Of these, the ones to leave alone. Only CI has any.
 purge_exceptions: []
 # Metapackages that apt removes along with them. A run stops, and removes nothing,
@@ -124,6 +125,8 @@ db_cpu_weight: 100
 # Its guaranteed share: with 10 other containers, a quarter of what the host leaves.
 garage_cpu_weight: 50
 incus_default_cpu_weight: 5
+# What stays free for the host when the Incus pool (incus_pool_size) is full, in GiB.
+host_disk_reserve_gib: 50
 
 # How many processes and threads a container can have. The kernel allows about 11,700
 # in all on the laptop. systemd in a container lets each service have 15% of the

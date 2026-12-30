@@ -371,6 +371,7 @@ The base role purges what a standard Ubuntu Server has and this laptop doesn't u
 | `lxd-installer`, `lxd-agent-loader` | For LXD. This server has Incus. |
 | `packagekit`, `software-properties-common` | For graphical package managers. The second one needs the first, and is only the command `add-apt-repository`. |
 | `apport`, `apport-core-dump-handler` | Crash reports to Ubuntu. |
+| `landscape-common` | System information in the welcome message. Once a minute, a login had to wait while it was worked out: up to 10 seconds on a busy server. Use `btop`. |
 
 - **Before it removes anything,** the role simulates the purge. If apt would also remove (or install) a package that isn't on the list, the run stops and names it. The only others allowed are the metapackages `ubuntu-server` and `ubuntu-server-minimal`, which have no files of their own.
 - **To see what would go,** run `ansible-playbook site.yml --tags purge --check --diff`: it prints `To purge: …`.
@@ -536,6 +537,10 @@ When containers and host want more than there is, they get it in this order: **t
 The numbers are in `inventory/group_vars/all/vars.yml`. The `host_reserve` role applies the host's, the `incus`, `garage` and `database` roles those of the containers. None of them restarts anything.
 
 - **CPU:** no core is set aside. A weight only counts while others want the CPU too, so a single busy container gets all of it. With everything busy, `db` gets twice as much as `garage` and 20 times as much as any other container. `garage` is guaranteed its share, because the others count for so little: next to `db` and 10 busy containers it still gets a quarter of what the host leaves.
+- **Disk:** the host's reads and writes go before those of the containers. That takes the disk scheduler BFQ, which `homeserver-disk-priority.service` sets at every boot. The containers are equal among themselves, also `db` and `garage`.
+  - Measured on 2026-12-29 with two containers that kept the disk busy: 95% of the host's small writes took at most 0.19 s instead of 0.5 s, and its reads 0.12 s instead of 0.3 s. The two containers together got 25 MB/s instead of 33.
+  - **Known limit:** `db` isn't protected from other containers on the disk. A small write in `db` then takes about 1 second, and now and then 3 to 5. An order among the containers made that worse, because they share one filesystem and wait for each other's writes. If a container slows `db` down, limit that container: `incus config device override web root limits.write=10MB`.
+- **Disk space:** the Incus pool is a file of at most `incus_pool_size` (300 GiB). `verify` checks that `host_disk_reserve_gib` (50 GiB) stays free for the host if the containers fill it.
 - **Memory:** the container total already keeps containers out of the host reserve. Of that, the memory in the table is also never swapped out or dropped when the host itself runs short. It's divided over SSH, Tailscale, Incus, Wi-Fi, name resolution and what a login needs (`host_protected_services`), and may be at most half of `host_reserve_memory`, or the role stops.
 - **Processes:** threads count too. A fork bomb stops at the limit of its container. In a container, systemd gives each service 15% of the limit: 75 with the default, 150 in `db` and `garage`. A service that says it can't create a thread or fork needs a higher limit, for example `incus config set web limits.processes=1000`.
 - To move another container up, give it a weight below garage's 50: `incus config set web limits.cpu.allowance=20%`. In spite of its name, a percentage is a weight and not a cap. Leave `limits.cpu.priority` alone: here it hardly changes anything.

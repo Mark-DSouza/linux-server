@@ -3,3 +3,9 @@
 - name: Apply the host reserve
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: Set the disk priority
+  ansible.builtin.systemd_service:
+    name: homeserver-disk-priority.service
+    state: restarted
+    daemon_reload: true
